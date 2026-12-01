@@ -114,15 +114,26 @@ for(const[d,n]of DESIGNS){const b=document.createElement('button');b.dataset.d=d
   const t=document.createElement('span');t.textContent=n;b.append(sw,t);b.onclick=()=>{design=d;tray.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.d===d?'true':'false'))};tray.append(b)}
 $('#fxBtn').onclick=()=>{tray.hidden=!tray.hidden};
 
-/* ---------- 顔認識（MediaPipe Face Landmarker） ---------- */
-async function loadModel(){if(landmarker)return;if(running)setStatus('顔認識を準備しています…');
-  const {FaceLandmarker,FilesetResolver}=await import(MP+'/vision_bundle.mjs');
+/* ---------- 顔認識（MediaPipe Face Landmarker） ----------
+   基本は作業スレッド（worker.js）で認識し、画面の描画を止めない。
+   作業スレッドが使えないブラウザでは、画面と同じ場所で2コマに1回だけ認識する。 */
+const IDX=[10,152,234,454,33,263,1];
+let worker=null,workerReady=false,workerBusy=false,mode='none';
+function startWorker(){return new Promise((res,rej)=>{let w;try{w=new Worker('worker.js')}catch(e){rej(e);return}
+  const to=setTimeout(()=>{w.terminate();rej(new Error('timeout'))},45000);
+  w.onmessage=e=>{const m=e.data;if(m.type==='ready'){clearTimeout(to);worker=w;workerReady=true;mode='worker';res()}
+    else if(m.type==='error'){clearTimeout(to);w.terminate();rej(new Error(m.msg))}
+    else if(m.type==='faces'){workerBusy=false;if(running&&view.width)applyFaces(m.faces,view.width,view.height)}};
+  w.onerror=e=>{clearTimeout(to);w.terminate();rej(new Error('worker'))};w.postMessage({type:'init'})})}
+async function loadMain(){const {FaceLandmarker,FilesetResolver}=await import(MP+'/vision_bundle.mjs');
   const fs=await FilesetResolver.forVisionTasks(MP+'/wasm');
   const opt=d=>({baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numFaces:3,minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5});
   let lm;try{lm=await FaceLandmarker.createFromOptions(fs,opt('GPU'))}catch(e){lm=await FaceLandmarker.createFromOptions(fs,opt('CPU'))}
-  /* 最初の1回の認識は準備に時間がかかるので、カメラ起動前に小さな画像で済ませておく */
   try{const w=document.createElement('canvas');w.width=w.height=64;w.getContext('2d').fillRect(0,0,64,64);lm.detectForVideo(w,performance.now())}catch(e){}
-  landmarker=lm;setStatus('');$('#ready').textContent='準備できました'}
+  landmarker=lm;mode='main'}
+async function loadModel(){if(mode!=='none')return;if(running)setStatus('顔認識を準備しています…');
+  try{await startWorker()}catch(e){await loadMain()}
+  setStatus('');$('#ready').textContent=mode==='worker'?'準備できました（なめらかモード）':'準備できました（通常モード）'}
 let modelP=null;const ensureModel=()=>modelP||(modelP=loadModel().catch(e=>{modelP=null;throw e}));
 
 /* ---------- カメラ ---------- */
@@ -133,35 +144,42 @@ function stopCam(){running=false;cancelAnimationFrame(raf);if(vfc&&vid.cancelVid
 
 /* ---------- 毎フレームの処理 ---------- */
 const hyp=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-function measure(lm,W,H){const P=i=>({x:lm[i].x*W,y:lm[i].y*H});
-  const top=P(10),chin=P(152),L=P(234),R=P(454),eL=P(33),eR=P(263),nose=P(1);
+function measure(p,W,H){const P=i=>({x:p[i][0]*W,y:p[i][1]*H});
+  const top=P(0),chin=P(1),L=P(2),R=P(3),eL=P(4),eR=P(5),nose=P(6);
   const fw=hyp(L,R),fh=hyp(top,chin);if(fw<8||fh<8)return null;
   let ux=top.x-chin.x,uy=top.y-chin.y;const un=Math.hypot(ux,uy);ux/=un;uy/=un;              /* 頭の上方向 */
   const roll=Math.atan2(eR.y-eL.y,eR.x-eL.x);                                               /* 顔の傾き */
   const rx=(R.x-L.x)/fw,ry=(R.y-L.y)/fw;
   const yaw=Math.max(-1,Math.min(1,(((nose.x-L.x)*rx+(nose.y-L.y)*ry)/fw-.5)*2));             /* 左右の向き */
-  return{cx:top.x+ux*fh*.22,cy:top.y+uy*fh*.22,ux,uy,rx,ry,roll,fw,yaw}}
-function smooth(m){/* 前のフレームの顔と対応づけ、急な変化をなめらかにする */
-  let best=null,bd=1e9;for(const t of tracks){if(t.used)continue;const d=Math.hypot(t.cx-m.cx,t.cy-m.cy);if(d<bd){bd=d;best=t}}
-  if(!best||bd>m.fw*.8){const t={...m,used:true};tracks.push(t);return t}
-  const a=Math.min(.85,Math.max(.35,bd/(m.fw*.06)));best.used=true;
-  for(const k of['cx','cy','ux','uy','rx','ry','fw','yaw'])best[k]+=(m[k]-best[k])*a;
-  let dr=m.roll-best.roll;dr=Math.atan2(Math.sin(dr),Math.cos(dr));best.roll+=dr*a;return best}
+  return{cx:top.x+ux*fh*.22,cy:top.y+uy*fh*.22,rx,ry,roll,fw,yaw}}
+const KEYS=['cx','cy','rx','ry','fw','yaw'];
+function applyFaces(list,W,H){/* 認識結果を「目標の位置」として、前の顔と対応づけて保存する */
+  tracks.forEach(t=>t.used=false);
+  for(const p of list){const m=measure(p,W,H);if(!m)continue;let best=null,bd=1e9;
+    for(const t of tracks){if(t.used)continue;const d=Math.hypot(t.tgt.cx-m.cx,t.tgt.cy-m.cy);if(d<bd){bd=d;best=t}}
+    if(!best||bd>m.fw*.9){tracks.push({cur:{...m},tgt:m,used:true})}else{best.tgt=m;best.used=true}}
+  tracks=tracks.filter(t=>t.used)}
+function ease(){/* 毎コマ、今の位置を目標へ少しずつ近づける。認識の合間も耳がなめらかに動く */
+  for(const t of tracks){const c=t.cur,g=t.tgt,dist=Math.hypot(g.cx-c.cx,g.cy-c.cy),a=Math.min(.8,Math.max(.35,dist/(g.fw*.08)));
+    for(const k of KEYS)c[k]+=(g[k]-c[k])*a;let dr=g.roll-c.roll;dr=Math.atan2(Math.sin(dr),Math.cos(dr));c.roll+=dr*a}}
 function drawEars(x,f){const img=EARS[design];if(!img)return;
   for(const side of[-1,1]){const shrink=1-side*f.yaw*.22,spread=f.fw*.34*(1-side*f.yaw*.3);
     const bx=f.cx+f.rx*side*spread,by=f.cy+f.ry*side*spread,ew=f.fw*.46*shrink,eh=ew*1.25;
     x.save();x.translate(bx,by);x.rotate(f.roll+side*.22);if(side<0)x.scale(-1,1);
     x.drawImage(img,-ew/2,-eh*.86,ew,eh);x.restore()}}
-let vfc=0;
+let vfc=0,frameNo=0;
 function schedule(){if(!running)return;if(vid.requestVideoFrameCallback)vfc=vid.requestVideoFrameCallback(loop);else raf=requestAnimationFrame(loop)}
 function loop(){if(!running)return;schedule();
   if(vid.readyState<2||!vid.videoWidth)return;const W=vid.videoWidth,H=vid.videoHeight;if(view.width!==W||view.height!==H){view.width=W;view.height=H}
-  const now=performance.now();
-  if(landmarker&&now-lastDet>=detGap){let res=null;try{res=landmarker.detectForVideo(vid,now)}catch(e){}const cost=performance.now()-now;lastDet=now;
-    detGap=cost>22?cost*1.6:0;                                                                   /* 遅い端末では認識の回数を自動で減らす */
-    faces=[];if(res&&res.faceLandmarks){tracks.forEach(t=>t.used=false);for(const lm of res.faceLandmarks){const m=measure(lm,W,H);if(m)faces.push(smooth(m))}tracks=tracks.filter(t=>t.used)}}
+  frameNo++;
+  if(mode==='worker'&&!workerBusy&&design!=='none'){workerBusy=true;                         /* 前の認識が終わっていたら次のコマを渡す */
+    const sw=Math.min(480,W),sh=Math.round(H*sw/W);
+    createImageBitmap(vid,{resizeWidth:sw,resizeHeight:sh}).catch(()=>createImageBitmap(vid)).then(b=>worker.postMessage({type:'frame',bmp:b},[b])).catch(()=>{workerBusy=false})}
+  else if(mode==='main'&&landmarker&&design!=='none'&&frameNo%2===0){let res=null;try{res=landmarker.detectForVideo(vid,performance.now())}catch(e){}
+    if(res&&res.faceLandmarks)applyFaces(res.faceLandmarks.map(l=>IDX.map(i=>[l[i].x,l[i].y])),W,H)}
+  ease();
   ctx.setTransform(1,0,0,1,0,0);if(facing==='user')ctx.setTransform(-1,0,0,1,W,0);           /* インカメラは鏡のように左右反転 */
-  ctx.drawImage(vid,0,0,W,H);if(design!=='none')for(const f of faces)drawEars(ctx,f);ctx.setTransform(1,0,0,1,0,0)}
+  ctx.drawImage(vid,0,0,W,H);if(design!=='none')for(const t of tracks)drawEars(ctx,t.cur);ctx.setTransform(1,0,0,1,0,0)}
 
 /* ---------- 撮影・保存 ---------- */
 $('#shutter').onclick=()=>{if(!running||!view.width)return;const fl=$('#flash');fl.style.opacity=.8;setTimeout(()=>fl.style.opacity=0,120);
@@ -175,13 +193,13 @@ $('#share').onclick=async()=>{if(!lastBlob)return;const file=new File([lastBlob]
 
 /* ---------- 起動・切り替え・終了 ---------- */
 $('#go').onclick=async()=>{$('#err').textContent='';$('#go').disabled=true;$('#go').textContent='準備中…';
-  try{if(!window.isSecureContext)throw new Error('secure');await startCam();$('#start').hidden=true;if(!landmarker)setStatus('顔認識を準備しています…');await ensureModel()}
+  try{if(!window.isSecureContext)throw new Error('secure');await startCam();$('#start').hidden=true;if(mode==='none')setStatus('顔認識を準備しています…');await ensureModel()}
   catch(e){$('#go').disabled=false;$('#go').textContent='カメラを起動';
     $('#err').textContent=e&&e.message==='secure'?'このページは https:// で開く必要があります。':e&&e.name==='NotAllowedError'?'カメラの使用が許可されませんでした。ブラウザの設定でカメラを許可してください。':
-      landmarker===null&&stream?'顔認識の読み込みに失敗しました。電波の良い場所で開き直してください。':'カメラを起動できませんでした。';
-    if(stream&&!landmarker)setStatus('顔認識を読み込めませんでした（タップで再試行）')}};
-statusEl.onclick=()=>{if(stream&&!landmarker)ensureModel().catch(()=>setStatus('顔認識を読み込めませんでした（タップで再試行）'))};
-if(location.search.includes('debug'))window.__reflet={measure,drawEars,EARS,setDesign:d=>{design=d}};
+      mode==='none'&&stream?'顔認識の読み込みに失敗しました。電波の良い場所で開き直してください。':'カメラを起動できませんでした。';
+    if(stream&&mode==='none')setStatus('顔認識を読み込めませんでした（タップで再試行）')}};
+statusEl.onclick=()=>{if(stream&&mode==='none')ensureModel().catch(()=>setStatus('顔認識を読み込めませんでした（タップで再試行）'))};
+if(location.search.includes('debug'))window.__reflet={measure,drawEars,EARS,IDX,setDesign:d=>{design=d}};
 $('#flip').onclick=async()=>{facing=facing==='user'?'environment':'user';try{await startCam()}catch(e){facing=facing==='user'?'environment':'user';setStatus('カメラを切り替えられませんでした');try{await startCam()}catch(_){}}};
 $('#close').onclick=()=>{stopCam();faces=[];tracks=[];$('#start').hidden=false;$('#go').disabled=false;$('#go').textContent='カメラを起動'};
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(running){stopCam();resumeOnShow=true}}else if(resumeOnShow){resumeOnShow=false;startCam().catch(()=>{})}});

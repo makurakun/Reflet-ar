@@ -64,7 +64,7 @@ video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
  <button class="round glass" id="fxBtn" aria-label="猫耳のデザインを選ぶ"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M9 12h.01M15 12h.01M9 15.5c1.6 1.4 4.4 1.4 6 0M5.5 8L4 3l5 2.5M18.5 8L20 3l-5 2.5"/></svg></button></div></div>
 <div id="start"><h1>reflet</h1><p>カメラに映った顔を見つけて、猫耳をリアルタイムで付けます。顔を動かしても、傾けても、耳がついてきます。</p>
  <button class="cta" id="go">カメラを起動</button><p id="err" role="alert"></p>
- <p style="font-size:12px">映像はこのスマホの中だけで処理され、どこにも送られません。</p></div>
+ <p id="ready" style="font-size:12px;color:#9a8fb0">顔認識を準備しています…</p><p style="font-size:12px">映像はこのスマホの中だけで処理され、どこにも送られません。</p></div>
 <div id="shot" hidden><img id="shotImg" alt="撮った写真"><div class="acts"><a id="save" class="cta" download="reflet.jpg" href="#">保存する</a><button id="share" class="glass">共有する</button><button id="back" class="glass">撮影に戻る</button></div></div>
 <div id="flash"></div>
 <script type="module">
@@ -115,18 +115,21 @@ for(const[d,n]of DESIGNS){const b=document.createElement('button');b.dataset.d=d
 $('#fxBtn').onclick=()=>{tray.hidden=!tray.hidden};
 
 /* ---------- 顔認識（MediaPipe Face Landmarker） ---------- */
-async function loadModel(){if(landmarker)return;setStatus('顔認識を準備しています…');
+async function loadModel(){if(landmarker)return;if(running)setStatus('顔認識を準備しています…');
   const {FaceLandmarker,FilesetResolver}=await import(MP+'/vision_bundle.mjs');
   const fs=await FilesetResolver.forVisionTasks(MP+'/wasm');
-  const opt=d=>({baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numFaces:4,minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5});
-  try{landmarker=await FaceLandmarker.createFromOptions(fs,opt('GPU'))}catch(e){landmarker=await FaceLandmarker.createFromOptions(fs,opt('CPU'))}
-  setStatus('')}
+  const opt=d=>({baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numFaces:3,minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5});
+  let lm;try{lm=await FaceLandmarker.createFromOptions(fs,opt('GPU'))}catch(e){lm=await FaceLandmarker.createFromOptions(fs,opt('CPU'))}
+  /* 最初の1回の認識は準備に時間がかかるので、カメラ起動前に小さな画像で済ませておく */
+  try{const w=document.createElement('canvas');w.width=w.height=64;w.getContext('2d').fillRect(0,0,64,64);lm.detectForVideo(w,performance.now())}catch(e){}
+  landmarker=lm;setStatus('');$('#ready').textContent='準備できました'}
+let modelP=null;const ensureModel=()=>modelP||(modelP=loadModel().catch(e=>{modelP=null;throw e}));
 
 /* ---------- カメラ ---------- */
 async function startCam(){stopCam();
-  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:facing,width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}}});
-  vid.srcObject=stream;await vid.play();running=true;tracks=[];loop()}
-function stopCam(){running=false;cancelAnimationFrame(raf);if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;vid.srcObject=null}
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:facing,width:{ideal:960},height:{ideal:720},frameRate:{ideal:30,max:30}}});
+  vid.srcObject=stream;await vid.play();running=true;tracks=[];schedule()}
+function stopCam(){running=false;cancelAnimationFrame(raf);if(vfc&&vid.cancelVideoFrameCallback)vid.cancelVideoFrameCallback(vfc);vfc=0;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;vid.srcObject=null}
 
 /* ---------- 毎フレームの処理 ---------- */
 const hyp=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -149,11 +152,13 @@ function drawEars(x,f){const img=EARS[design];if(!img)return;
     const bx=f.cx+f.rx*side*spread,by=f.cy+f.ry*side*spread,ew=f.fw*.46*shrink,eh=ew*1.25;
     x.save();x.translate(bx,by);x.rotate(f.roll+side*.22);if(side<0)x.scale(-1,1);
     x.drawImage(img,-ew/2,-eh*.86,ew,eh);x.restore()}}
-function loop(){if(!running)return;raf=requestAnimationFrame(loop);
+let vfc=0;
+function schedule(){if(!running)return;if(vid.requestVideoFrameCallback)vfc=vid.requestVideoFrameCallback(loop);else raf=requestAnimationFrame(loop)}
+function loop(){if(!running)return;schedule();
   if(vid.readyState<2||!vid.videoWidth)return;const W=vid.videoWidth,H=vid.videoHeight;if(view.width!==W||view.height!==H){view.width=W;view.height=H}
   const now=performance.now();
   if(landmarker&&now-lastDet>=detGap){let res=null;try{res=landmarker.detectForVideo(vid,now)}catch(e){}const cost=performance.now()-now;lastDet=now;
-    detGap=cost>30?cost*1.5:0;                                                                   /* 遅い端末では認識の回数を自動で減らす */
+    detGap=cost>22?cost*1.6:0;                                                                   /* 遅い端末では認識の回数を自動で減らす */
     faces=[];if(res&&res.faceLandmarks){tracks.forEach(t=>t.used=false);for(const lm of res.faceLandmarks){const m=measure(lm,W,H);if(m)faces.push(smooth(m))}tracks=tracks.filter(t=>t.used)}}
   ctx.setTransform(1,0,0,1,0,0);if(facing==='user')ctx.setTransform(-1,0,0,1,W,0);           /* インカメラは鏡のように左右反転 */
   ctx.drawImage(vid,0,0,W,H);if(design!=='none')for(const f of faces)drawEars(ctx,f);ctx.setTransform(1,0,0,1,0,0)}
@@ -170,16 +175,17 @@ $('#share').onclick=async()=>{if(!lastBlob)return;const file=new File([lastBlob]
 
 /* ---------- 起動・切り替え・終了 ---------- */
 $('#go').onclick=async()=>{$('#err').textContent='';$('#go').disabled=true;$('#go').textContent='準備中…';
-  try{if(!window.isSecureContext)throw new Error('secure');await startCam();$('#start').hidden=true;await loadModel()}
+  try{if(!window.isSecureContext)throw new Error('secure');await startCam();$('#start').hidden=true;if(!landmarker)setStatus('顔認識を準備しています…');await ensureModel()}
   catch(e){$('#go').disabled=false;$('#go').textContent='カメラを起動';
     $('#err').textContent=e&&e.message==='secure'?'このページは https:// で開く必要があります。':e&&e.name==='NotAllowedError'?'カメラの使用が許可されませんでした。ブラウザの設定でカメラを許可してください。':
       landmarker===null&&stream?'顔認識の読み込みに失敗しました。電波の良い場所で開き直してください。':'カメラを起動できませんでした。';
     if(stream&&!landmarker)setStatus('顔認識を読み込めませんでした（タップで再試行）')}};
-statusEl.onclick=()=>{if(stream&&!landmarker)loadModel().catch(()=>setStatus('顔認識を読み込めませんでした（タップで再試行）'))};
+statusEl.onclick=()=>{if(stream&&!landmarker)ensureModel().catch(()=>setStatus('顔認識を読み込めませんでした（タップで再試行）'))};
 if(location.search.includes('debug'))window.__reflet={measure,drawEars,EARS,setDesign:d=>{design=d}};
 $('#flip').onclick=async()=>{facing=facing==='user'?'environment':'user';try{await startCam()}catch(e){facing=facing==='user'?'environment':'user';setStatus('カメラを切り替えられませんでした');try{await startCam()}catch(_){}}};
 $('#close').onclick=()=>{stopCam();faces=[];tracks=[];$('#start').hidden=false;$('#go').disabled=false;$('#go').textContent='カメラを起動'};
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(running){stopCam();resumeOnShow=true}}else if(resumeOnShow){resumeOnShow=false;startCam().catch(()=>{})}});
 let resumeOnShow=false;
+setTimeout(()=>ensureModel().catch(()=>{$('#ready').textContent='顔認識の準備に失敗しました。カメラ起動時にもう一度試します'}),300);
 </script>
 </body></html>

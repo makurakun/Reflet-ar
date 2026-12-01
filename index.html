@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>reflet カメラ</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500&family=Zen+Kaku+Gothic+New:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* reflet リアルタイム猫耳カメラ
+   カメラ映像を全画面に出し、MediaPipe Face Landmarkerで顔の特徴点を取り、猫耳を追従させる */
+:root{--grad:linear-gradient(135deg,#f6a8c1,#c8b2f7 55%,#a9d6f7);--glass:rgba(255,255,255,.18);--edge:rgba(255,255,255,.45)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#000;color:#fff;font:15px/1.5 "Zen Kaku Gothic New","Hiragino Sans","Noto Sans JP",sans-serif;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;min-height:44px;padding:0}
+button:focus-visible{outline:2px solid #c8b2f7;outline-offset:3px;border-radius:14px}
+svg.i{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#stage{position:fixed;inset:0}
+#view{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#111}
+video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.glass{background:var(--glass);-webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4);border:1px solid var(--edge)}
+.top{position:fixed;left:0;right:0;top:0;display:flex;justify-content:space-between;align-items:center;padding:calc(10px + env(safe-area-inset-top)) 14px 0}
+.round{width:46px;height:46px;border-radius:50%;display:grid;place-items:center}
+.logo{font:500 26px/1 "Cormorant Garamond",Georgia,serif;letter-spacing:.05em;text-shadow:0 2px 10px rgba(0,0,0,.35)}
+#status{position:fixed;left:50%;top:calc(70px + env(safe-area-inset-top));transform:translateX(-50%);font-size:13px;padding:6px 14px;border-radius:999px;white-space:nowrap}
+#status:empty{display:none}
+#status{min-height:32px;color:#fff}
+.bottom{position:fixed;left:0;right:0;bottom:0;padding:0 18px calc(18px + env(safe-area-inset-bottom))}
+#tray{display:flex;gap:12px;overflow-x:auto;padding:12px 4px 14px;scrollbar-width:none}
+#tray::-webkit-scrollbar{display:none}
+#tray[hidden]{display:none}
+#tray button{flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11.5px;width:66px;text-shadow:0 1px 6px rgba(0,0,0,.5)}
+#tray button span.sw{width:60px;height:60px;border-radius:20px;display:grid;place-items:center;overflow:hidden}
+#tray button span.sw img{width:54px;height:54px;object-fit:contain}
+#tray button[aria-pressed=true] span.sw{outline:3px solid #fff;outline-offset:-3px;background:rgba(255,255,255,.35)}
+.row{display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
+#thumb{justify-self:start;width:52px;height:52px;border-radius:14px;overflow:hidden;border:2px solid rgba(255,255,255,.9);background:rgba(255,255,255,.15)}
+#thumb img{width:100%;height:100%;object-fit:cover;display:block}
+#shutter{width:82px;height:82px;border-radius:50%;border:5px solid #fff;background:var(--grad);box-shadow:0 0 0 4px rgba(255,255,255,.25),0 10px 30px rgba(0,0,0,.35)}
+#shutter:active{transform:scale(.94)}
+#fxBtn{justify-self:end}
+#start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:radial-gradient(60% 40% at 20% 10%,rgba(246,168,193,.55),transparent 70%),radial-gradient(50% 40% at 90% 30%,rgba(169,214,247,.5),transparent 70%),radial-gradient(60% 45% at 50% 100%,rgba(200,178,247,.55),transparent 70%),#fff;color:#2b2833}
+#start[hidden]{display:none}
+#start h1{font:500 56px/1 "Cormorant Garamond",Georgia,serif;margin:0;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+#start p{margin:0;max-width:30em;color:#6f6a78;font-size:14px}
+.cta{background:var(--grad);color:#fff;border-radius:999px;padding:0 30px;font-weight:700;min-height:52px;box-shadow:0 12px 26px -10px rgba(190,150,230,.95)}
+#err{color:#c2607a;font-size:13.5px}
+#err:empty{display:none}
+#shot{position:fixed;inset:0;background:rgba(10,8,14,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:20px}
+#shot[hidden]{display:none}
+#shot img{max-width:100%;max-height:72vh;border-radius:22px}
+.acts{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.acts a,.acts button{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:999px;font-weight:700;text-decoration:none;color:#fff}
+#flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
+@media (prefers-reduced-motion:reduce){#flash{transition:none}}
+</style></head><body>
+<div id="stage"><canvas id="view" aria-label="カメラ映像"></canvas><video id="vid" playsinline muted autoplay></video></div>
+<div class="top"><button class="round glass" id="close" aria-label="カメラを閉じる"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+ <span class="logo">reflet</span>
+ <button class="round glass" id="flip" aria-label="インカメラとアウトカメラを切り替え"><svg class="i" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.7L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.7L4 15.5M4 20v-4.5h4.5"/></svg></button></div>
+<button id="status" class="glass"></button>
+<div class="bottom"><div id="tray" hidden role="group" aria-label="猫耳のデザイン"></div>
+ <div class="row"><button id="thumb" aria-label="最後に撮った写真"></button><button id="shutter" aria-label="撮影"></button>
+ <button class="round glass" id="fxBtn" aria-label="猫耳のデザインを選ぶ"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M9 12h.01M15 12h.01M9 15.5c1.6 1.4 4.4 1.4 6 0M5.5 8L4 3l5 2.5M18.5 8L20 3l-5 2.5"/></svg></button></div></div>
+<div id="start"><h1>reflet</h1><p>カメラに映った顔を見つけて、猫耳をリアルタイムで付けます。顔を動かしても、傾けても、耳がついてきます。</p>
+ <button class="cta" id="go">カメラを起動</button><p id="err" role="alert"></p>
+ <p style="font-size:12px">映像はこのスマホの中だけで処理され、どこにも送られません。</p></div>
+<div id="shot" hidden><img id="shotImg" alt="撮った写真"><div class="acts"><a id="save" class="cta" download="reflet.jpg" href="#">保存する</a><button id="share" class="glass">共有する</button><button id="back" class="glass">撮影に戻る</button></div></div>
+<div id="flash"></div>
+<script type="module">
+const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL='https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const $=s=>document.querySelector(s);
+const view=$('#view'),ctx=view.getContext('2d'),vid=$('#vid'),statusEl=$('#status');
+let landmarker=null,stream=null,facing='user',running=false,raf=0,lastDet=0,detGap=0,faces=[],tracks=[],design='white',lastUrl=null;
+const setStatus=t=>{statusEl.textContent=t};
+
+/* ---------- 猫耳の素材（透過テクスチャをその場で作る。左右は反転して別々に配置） ---------- */
+const DESIGNS=[['none','なし'],['white','ホワイト'],['black','ブラック'],['pink','ピンク'],['brown','ブラウン'],['ribbon','リボン']];
+const COL={white:['#fbf8f6','#d9d0cf','#f4a9b8','#fff'],black:['#2e2a2d','#0f0d0f','#e98fa3','#5a5458'],pink:['#f8cad6','#e597ad','#fff1f4','#fff'],brown:['#caa27c','#8a6446','#f2b8b8','#ead2b6'],ribbon:['#fbf8f6','#d9d0cf','#f4a9b8','#fff']};
+function rnd(seed){let t=seed;return()=>{t=(t*1664525+1013904223)%4294967296;return t/4294967296}}
+function bez(p0,p1,p2,t){const u=1-t;return[u*u*p0[0]+2*u*t*p1[0]+t*t*p2[0],u*u*p0[1]+2*u*t*p1[1]+t*t*p2[1]]}
+function earPath(x,k,cx,base,tip,w){/* 片耳の輪郭。k=1で外側、0.62で内側 */
+  const L=[cx-w*k,base],T=[tip[0],base-(base-tip[1])*k],R=[cx+w*k,base];
+  x.beginPath();x.moveTo(L[0],L[1]);x.quadraticCurveTo(L[0]+w*.15*k,T[1]+(base-T[1])*.35,T[0],T[1]);x.quadraticCurveTo(R[0]+w*.05,T[1]+(base-T[1])*.45,R[0],R[1]);x.closePath();
+  return[L,T,R]}
+function makeEar(d){const c=document.createElement('canvas');c.width=256;c.height=320;const x=c.getContext('2d'),[base1,shade,inner,tipc]=COL[d],R=rnd(d.length*97+3);
+  const cx=128,base=300,tip=[160,26],w=104;
+  const [L,T,Rt]=earPath(x,1,cx,base,tip,w);
+  let g=x.createLinearGradient(0,30,0,300);g.addColorStop(0,tipc);g.addColorStop(.55,base1);g.addColorStop(1,shade);x.fillStyle=g;x.fill();
+  /* 毛並み：輪郭に沿って外向きの短い毛を描く */
+  const pts=[];for(let i=0;i<=200;i++){const t=i/200;pts.push(t<.5?bez(L,[L[0]+w*.15,T[1]+(base-T[1])*.35],T,t*2):bez(T,[Rt[0]+w*.05,T[1]+(base-T[1])*.45],Rt,(t-.5)*2))}
+  x.lineCap='round';
+  for(let i=0;i<1400;i++){const j=1+Math.floor(R()*(pts.length-2)),p=pts[j],q=pts[j+1],dx=q[0]-p[0],dy=q[1]-p[1],n=Math.hypot(dx,dy)||1,nx=dy/n,ny=-dx/n,len=6+R()*16,ins=R()*14;
+    const sx=p[0]-nx*ins,sy=p[1]-ny*ins;x.strokeStyle=R()<.5?base1:(R()<.5?tipc:shade);x.globalAlpha=.35+R()*.5;x.lineWidth=1+R()*1.6;
+    x.beginPath();x.moveTo(sx,sy);x.quadraticCurveTo(sx+nx*len*.5+(R()-.5)*4,sy+ny*len*.5,sx+nx*len+(R()-.5)*6,sy+ny*len+(R()-.5)*4);x.stroke()}
+  for(let i=0;i<500;i++){const px=cx-w+R()*w*2,py=60+R()*230;x.strokeStyle=R()<.6?base1:shade;x.globalAlpha=.18;x.lineWidth=1;x.beginPath();x.moveTo(px,py);x.lineTo(px+(R()-.5)*4,py-8-R()*10);x.stroke()}
+  x.globalAlpha=1;
+  /* 内側（ピンクの部分） */
+  earPath(x,.6,cx+6,base-18,[tip[0]-4,tip[1]+40],w);const ig=x.createLinearGradient(0,90,0,290);ig.addColorStop(0,inner);ig.addColorStop(1,'rgba(255,255,255,.0)');x.fillStyle=ig;x.fill();
+  x.save();x.clip();for(let i=0;i<420;i++){const px=cx-60+R()*130,py=110+R()*190;x.strokeStyle=d==='black'?'rgba(255,255,255,.35)':'rgba(255,255,255,.75)';x.globalAlpha=.5;x.lineWidth=1;x.beginPath();x.moveTo(px,py);x.quadraticCurveTo(px+3,py-10,px+(R()-.3)*10,py-22-R()*14);x.stroke()}x.restore();
+  if(d==='ribbon'){x.save();x.translate(cx+52,base-70);x.rotate(-.35);x.fillStyle='#e8577f';for(const s of[-1,1]){x.beginPath();x.moveTo(0,0);x.bezierCurveTo(s*34,-26,s*52,-6,s*40,14);x.bezierCurveTo(s*30,24,s*12,10,0,0);x.fill()}
+    x.fillStyle='#d23f68';x.beginPath();x.moveTo(-4,4);x.lineTo(-16,40);x.lineTo(-6,36);x.lineTo(0,8);x.lineTo(6,36);x.lineTo(16,40);x.lineTo(4,4);x.fill();x.beginPath();x.arc(0,2,8,0,7);x.fillStyle='#f27396';x.fill();x.restore()}
+  /* 根元を透明にぼかし、髪になじませる */
+  x.globalCompositeOperation='destination-out';const fade=x.createLinearGradient(0,250,0,320);fade.addColorStop(0,'rgba(0,0,0,0)');fade.addColorStop(1,'rgba(0,0,0,1)');x.fillStyle=fade;x.fillRect(0,250,256,70);
+  return c}
+const EARS={};for(const[d]of DESIGNS)if(d!=='none')EARS[d]=makeEar(d);
+
+/* デザイン選択トレイ */
+const tray=$('#tray');
+for(const[d,n]of DESIGNS){const b=document.createElement('button');b.dataset.d=d;b.setAttribute('aria-pressed',d===design?'true':'false');const sw=document.createElement('span');sw.className='sw glass';
+  if(d==='none'){sw.innerHTML='<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M6.5 17.5l11-11"/></svg>'}else{const p=document.createElement('canvas');p.width=200;p.height=150;const q=p.getContext('2d');
+    q.save();q.translate(100,0);q.scale(-1,1);q.drawImage(EARS[d],10,10,96,120);q.restore();q.drawImage(EARS[d],104,10,96,120);const im=new Image();im.alt='';im.src=p.toDataURL();sw.append(im)}
+  const t=document.createElement('span');t.textContent=n;b.append(sw,t);b.onclick=()=>{design=d;tray.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.d===d?'true':'false'))};tray.append(b)}
+$('#fxBtn').onclick=()=>{tray.hidden=!tray.hidden};
+
+/* ---------- 顔認識（MediaPipe Face Landmarker） ---------- */
+async function loadModel(){if(landmarker)return;setStatus('顔認識を準備しています…');
+  const {FaceLandmarker,FilesetResolver}=await import(MP+'/vision_bundle.mjs');
+  const fs=await FilesetResolver.forVisionTasks(MP+'/wasm');
+  const opt=d=>({baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numFaces:4,minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5});
+  try{landmarker=await FaceLandmarker.createFromOptions(fs,opt('GPU'))}catch(e){landmarker=await FaceLandmarker.createFromOptions(fs,opt('CPU'))}
+  setStatus('')}
+
+/* ---------- カメラ ---------- */
+async function startCam(){stopCam();
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:facing,width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}}});
+  vid.srcObject=stream;await vid.play();running=true;tracks=[];loop()}
+function stopCam(){running=false;cancelAnimationFrame(raf);if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;vid.srcObject=null}
+
+/* ---------- 毎フレームの処理 ---------- */
+const hyp=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function measure(lm,W,H){const P=i=>({x:lm[i].x*W,y:lm[i].y*H});
+  const top=P(10),chin=P(152),L=P(234),R=P(454),eL=P(33),eR=P(263),nose=P(1);
+  const fw=hyp(L,R),fh=hyp(top,chin);if(fw<8||fh<8)return null;
+  let ux=top.x-chin.x,uy=top.y-chin.y;const un=Math.hypot(ux,uy);ux/=un;uy/=un;              /* 頭の上方向 */
+  const roll=Math.atan2(eR.y-eL.y,eR.x-eL.x);                                               /* 顔の傾き */
+  const rx=(R.x-L.x)/fw,ry=(R.y-L.y)/fw;
+  const yaw=Math.max(-1,Math.min(1,(((nose.x-L.x)*rx+(nose.y-L.y)*ry)/fw-.5)*2));             /* 左右の向き */
+  return{cx:top.x+ux*fh*.22,cy:top.y+uy*fh*.22,ux,uy,rx,ry,roll,fw,yaw}}
+function smooth(m){/* 前のフレームの顔と対応づけ、急な変化をなめらかにする */
+  let best=null,bd=1e9;for(const t of tracks){if(t.used)continue;const d=Math.hypot(t.cx-m.cx,t.cy-m.cy);if(d<bd){bd=d;best=t}}
+  if(!best||bd>m.fw*.8){const t={...m,used:true};tracks.push(t);return t}
+  const a=Math.min(.85,Math.max(.35,bd/(m.fw*.06)));best.used=true;
+  for(const k of['cx','cy','ux','uy','rx','ry','fw','yaw'])best[k]+=(m[k]-best[k])*a;
+  let dr=m.roll-best.roll;dr=Math.atan2(Math.sin(dr),Math.cos(dr));best.roll+=dr*a;return best}
+function drawEars(x,f){const img=EARS[design];if(!img)return;
+  for(const side of[-1,1]){const shrink=1-side*f.yaw*.22,spread=f.fw*.34*(1-side*f.yaw*.3);
+    const bx=f.cx+f.rx*side*spread,by=f.cy+f.ry*side*spread,ew=f.fw*.46*shrink,eh=ew*1.25;
+    x.save();x.translate(bx,by);x.rotate(f.roll+side*.22);if(side<0)x.scale(-1,1);
+    x.drawImage(img,-ew/2,-eh*.86,ew,eh);x.restore()}}
+function loop(){if(!running)return;raf=requestAnimationFrame(loop);
+  if(vid.readyState<2||!vid.videoWidth)return;const W=vid.videoWidth,H=vid.videoHeight;if(view.width!==W||view.height!==H){view.width=W;view.height=H}
+  const now=performance.now();
+  if(landmarker&&now-lastDet>=detGap){let res=null;try{res=landmarker.detectForVideo(vid,now)}catch(e){}const cost=performance.now()-now;lastDet=now;
+    detGap=cost>30?cost*1.5:0;                                                                   /* 遅い端末では認識の回数を自動で減らす */
+    faces=[];if(res&&res.faceLandmarks){tracks.forEach(t=>t.used=false);for(const lm of res.faceLandmarks){const m=measure(lm,W,H);if(m)faces.push(smooth(m))}tracks=tracks.filter(t=>t.used)}}
+  ctx.setTransform(1,0,0,1,0,0);if(facing==='user')ctx.setTransform(-1,0,0,1,W,0);           /* インカメラは鏡のように左右反転 */
+  ctx.drawImage(vid,0,0,W,H);if(design!=='none')for(const f of faces)drawEars(ctx,f);ctx.setTransform(1,0,0,1,0,0)}
+
+/* ---------- 撮影・保存 ---------- */
+$('#shutter').onclick=()=>{if(!running||!view.width)return;const fl=$('#flash');fl.style.opacity=.8;setTimeout(()=>fl.style.opacity=0,120);
+  view.toBlob(b=>{if(!b)return;if(lastUrl)URL.revokeObjectURL(lastUrl);lastUrl=URL.createObjectURL(b);lastBlob=b;
+    const th=$('#thumb');th.textContent='';const ti=new Image();ti.alt='';ti.src=lastUrl;th.append(ti);showShot()},'image/jpeg',.92)};
+let lastBlob=null;
+function showShot(){if(!lastUrl)return;$('#shotImg').src=lastUrl;$('#save').href=lastUrl;$('#shot').hidden=false}
+$('#thumb').onclick=showShot;$('#back').onclick=()=>{$('#shot').hidden=true};
+$('#share').onclick=async()=>{if(!lastBlob)return;const file=new File([lastBlob],'reflet.jpg',{type:'image/jpeg'});
+  try{if(navigator.canShare&&navigator.canShare({files:[file]}))await navigator.share({files:[file]});else setStatus('このブラウザは共有に対応していません。「保存する」を使ってください')}catch(e){}};
+
+/* ---------- 起動・切り替え・終了 ---------- */
+$('#go').onclick=async()=>{$('#err').textContent='';$('#go').disabled=true;$('#go').textContent='準備中…';
+  try{if(!window.isSecureContext)throw new Error('secure');await startCam();$('#start').hidden=true;await loadModel()}
+  catch(e){$('#go').disabled=false;$('#go').textContent='カメラを起動';
+    $('#err').textContent=e&&e.message==='secure'?'このページは https:// で開く必要があります。':e&&e.name==='NotAllowedError'?'カメラの使用が許可されませんでした。ブラウザの設定でカメラを許可してください。':
+      landmarker===null&&stream?'顔認識の読み込みに失敗しました。電波の良い場所で開き直してください。':'カメラを起動できませんでした。';
+    if(stream&&!landmarker)setStatus('顔認識を読み込めませんでした（タップで再試行）')}};
+statusEl.onclick=()=>{if(stream&&!landmarker)loadModel().catch(()=>setStatus('顔認識を読み込めませんでした（タップで再試行）'))};
+if(location.search.includes('debug'))window.__reflet={measure,drawEars,EARS,setDesign:d=>{design=d}};
+$('#flip').onclick=async()=>{facing=facing==='user'?'environment':'user';try{await startCam()}catch(e){facing=facing==='user'?'environment':'user';setStatus('カメラを切り替えられませんでした');try{await startCam()}catch(_){}}};
+$('#close').onclick=()=>{stopCam();faces=[];tracks=[];$('#start').hidden=false;$('#go').disabled=false;$('#go').textContent='カメラを起動'};
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(running){stopCam();resumeOnShow=true}}else if(resumeOnShow){resumeOnShow=false;startCam().catch(()=>{})}});
+let resumeOnShow=false;
+</script>
+</body></html>

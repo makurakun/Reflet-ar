@@ -16,8 +16,10 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;min-he
 button:focus-visible{outline:2px solid #c8b2f7;outline-offset:3px;border-radius:14px}
 svg.i{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #stage{position:fixed;inset:0}
-#view{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#111}
-video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+#stage{background:#111}
+#vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#vid.mirror{transform:scaleX(-1)}
+#ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .glass{background:var(--glass);-webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4);border:1px solid var(--edge)}
 .top{position:fixed;left:0;right:0;top:0;display:flex;justify-content:space-between;align-items:center;padding:calc(10px + env(safe-area-inset-top)) 14px 0}
 .round{width:46px;height:46px;border-radius:50%;display:grid;place-items:center}
@@ -54,7 +56,7 @@ video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 #flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
 @media (prefers-reduced-motion:reduce){#flash{transition:none}}
 </style></head><body>
-<div id="stage"><canvas id="view" aria-label="カメラ映像"></canvas><video id="vid" playsinline muted autoplay></video></div>
+<div id="stage"><video id="vid" playsinline muted autoplay aria-label="カメラ映像"></video><canvas id="ov"></canvas></div>
 <div class="top"><button class="round glass" id="close" aria-label="カメラを閉じる"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
  <span class="logo">reflet</span>
  <button class="round glass" id="flip" aria-label="インカメラとアウトカメラを切り替え"><svg class="i" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.7L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.7L4 15.5M4 20v-4.5h4.5"/></svg></button></div>
@@ -71,7 +73,7 @@ video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const MODEL='https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
 const $=s=>document.querySelector(s);
-const view=$('#view'),ctx=view.getContext('2d'),vid=$('#vid'),statusEl=$('#status');
+const ov=$('#ov'),octx=ov.getContext('2d'),vid=$('#vid'),statusEl=$('#status');
 let landmarker=null,stream=null,facing='user',running=false,raf=0,lastDet=0,detGap=0,faces=[],tracks=[],design='white',lastUrl=null;
 const setStatus=t=>{statusEl.textContent=t};
 
@@ -123,7 +125,7 @@ function startWorker(){return new Promise((res,rej)=>{let w;try{w=new Worker('wo
   const to=setTimeout(()=>{w.terminate();rej(new Error('timeout'))},45000);
   w.onmessage=e=>{const m=e.data;if(m.type==='ready'){clearTimeout(to);worker=w;workerReady=true;mode='worker';res()}
     else if(m.type==='error'){clearTimeout(to);w.terminate();rej(new Error(m.msg))}
-    else if(m.type==='faces'){workerBusy=false;if(running&&view.width)applyFaces(m.faces,view.width,view.height)}};
+    else if(m.type==='faces'){workerBusy=false;if(running&&vid.videoWidth)applyFaces(m.faces,vid.videoWidth,vid.videoHeight)}};
   w.onerror=e=>{clearTimeout(to);w.terminate();rej(new Error('worker'))};w.postMessage({type:'init'})})}
 async function loadMain(){const {FaceLandmarker,FilesetResolver}=await import(MP+'/vision_bundle.mjs');
   const fs=await FilesetResolver.forVisionTasks(MP+'/wasm');
@@ -138,9 +140,9 @@ let modelP=null;const ensureModel=()=>modelP||(modelP=loadModel().catch(e=>{mode
 
 /* ---------- カメラ ---------- */
 async function startCam(){stopCam();
-  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:facing,width:{ideal:960},height:{ideal:720},frameRate:{ideal:30,max:30}}});
-  vid.srcObject=stream;await vid.play();running=true;tracks=[];schedule()}
-function stopCam(){running=false;cancelAnimationFrame(raf);if(vfc&&vid.cancelVideoFrameCallback)vid.cancelVideoFrameCallback(vfc);vfc=0;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;vid.srcObject=null}
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:facing,width:{ideal:1280},height:{ideal:720},frameRate:{ideal:60}}});
+  vid.classList.toggle('mirror',facing==='user');vid.srcObject=stream;await vid.play();running=true;tracks=[];schedule();draw()}
+function stopCam(){running=false;cancelAnimationFrame(raf);octx.clearRect(0,0,ov.width,ov.height);if(vfc&&vid.cancelVideoFrameCallback)vid.cancelVideoFrameCallback(vfc);vfc=0;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;vid.srcObject=null}
 
 /* ---------- 毎フレームの処理 ---------- */
 const hyp=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -168,22 +170,30 @@ function drawEars(x,f){const img=EARS[design];if(!img)return;
     x.save();x.translate(bx,by);x.rotate(f.roll+side*.22);if(side<0)x.scale(-1,1);
     x.drawImage(img,-ew/2,-eh*.86,ew,eh);x.restore()}}
 let vfc=0,frameNo=0;
-function schedule(){if(!running)return;if(vid.requestVideoFrameCallback)vfc=vid.requestVideoFrameCallback(loop);else raf=requestAnimationFrame(loop)}
-function loop(){if(!running)return;schedule();
-  if(vid.readyState<2||!vid.videoWidth)return;const W=vid.videoWidth,H=vid.videoHeight;if(view.width!==W||view.height!==H){view.width=W;view.height=H}
-  frameNo++;
-  if(mode==='worker'&&!workerBusy&&design!=='none'){workerBusy=true;                         /* 前の認識が終わっていたら次のコマを渡す */
-    const sw=Math.min(480,W),sh=Math.round(H*sw/W);
+/* カメラ映像はブラウザ純正の表示にまかせ（いちばん滑らか）、猫耳だけを上の透明な層に描く。
+   顔認識はカメラの新しいコマごと、耳の描き直しは画面の書き換えごと（60〜120回/秒）に行う */
+function schedule(){if(!running)return;if(vid.requestVideoFrameCallback)vfc=vid.requestVideoFrameCallback(onFrame);else setTimeout(onFrame,33)}
+function onFrame(){if(!running)return;schedule();
+  if(vid.readyState<2||!vid.videoWidth||design==='none')return;const W=vid.videoWidth,H=vid.videoHeight;frameNo++;
+  if(mode==='worker'&&!workerBusy){workerBusy=true;const sw=Math.min(480,W),sh=Math.round(H*sw/W);
     createImageBitmap(vid,{resizeWidth:sw,resizeHeight:sh}).catch(()=>createImageBitmap(vid)).then(b=>worker.postMessage({type:'frame',bmp:b},[b])).catch(()=>{workerBusy=false})}
-  else if(mode==='main'&&landmarker&&design!=='none'&&frameNo%2===0){let res=null;try{res=landmarker.detectForVideo(vid,performance.now())}catch(e){}
-    if(res&&res.faceLandmarks)applyFaces(res.faceLandmarks.map(l=>IDX.map(i=>[l[i].x,l[i].y])),W,H)}
+  else if(mode==='main'&&landmarker&&frameNo%2===0){let res=null;try{res=landmarker.detectForVideo(vid,performance.now())}catch(e){}
+    if(res&&res.faceLandmarks)applyFaces(res.faceLandmarks.map(l=>IDX.map(i=>[l[i].x,l[i].y])),W,H)}}
+function draw(){if(!running)return;raf=requestAnimationFrame(draw);
+  const dpr=Math.min(2,devicePixelRatio||1),cw=ov.clientWidth,ch=ov.clientHeight;
+  if(ov.width!==Math.round(cw*dpr)||ov.height!==Math.round(ch*dpr)){ov.width=Math.round(cw*dpr);ov.height=Math.round(ch*dpr)}
+  octx.setTransform(1,0,0,1,0,0);octx.clearRect(0,0,ov.width,ov.height);
+  const W=vid.videoWidth,H=vid.videoHeight;if(!W||design==='none')return;
   ease();
-  ctx.setTransform(1,0,0,1,0,0);if(facing==='user')ctx.setTransform(-1,0,0,1,W,0);           /* インカメラは鏡のように左右反転 */
-  ctx.drawImage(vid,0,0,W,H);if(design!=='none')for(const t of tracks)drawEars(ctx,t.cur);ctx.setTransform(1,0,0,1,0,0)}
+  const sc=Math.max(cw/W,ch/H),ox=(cw-W*sc)/2,oy=(ch-H*sc)/2;                                /* 画面いっぱいに映した映像と座標を合わせる */
+  if(facing==='user')octx.setTransform(-sc*dpr,0,0,sc*dpr,(cw-ox)*dpr,oy*dpr);else octx.setTransform(sc*dpr,0,0,sc*dpr,ox*dpr,oy*dpr);
+  for(const t of tracks)drawEars(octx,t.cur);octx.setTransform(1,0,0,1,0,0)}
 
 /* ---------- 撮影・保存 ---------- */
-$('#shutter').onclick=()=>{if(!running||!view.width)return;const fl=$('#flash');fl.style.opacity=.8;setTimeout(()=>fl.style.opacity=0,120);
-  view.toBlob(b=>{if(!b)return;if(lastUrl)URL.revokeObjectURL(lastUrl);lastUrl=URL.createObjectURL(b);lastBlob=b;
+$('#shutter').onclick=()=>{if(!running||!vid.videoWidth)return;const fl=$('#flash');fl.style.opacity=.8;setTimeout(()=>fl.style.opacity=0,120);
+  const W=vid.videoWidth,H=vid.videoHeight,pc=document.createElement('canvas');pc.width=W;pc.height=H;const px=pc.getContext('2d');
+  if(facing==='user')px.setTransform(-1,0,0,1,W,0);px.drawImage(vid,0,0,W,H);if(design!=='none')for(const t of tracks)drawEars(px,t.cur);
+  pc.toBlob(b=>{if(!b)return;if(lastUrl)URL.revokeObjectURL(lastUrl);lastUrl=URL.createObjectURL(b);lastBlob=b;
     const th=$('#thumb');th.textContent='';const ti=new Image();ti.alt='';ti.src=lastUrl;th.append(ti);showShot()},'image/jpeg',.92)};
 let lastBlob=null;
 function showShot(){if(!lastUrl)return;$('#shotImg').src=lastUrl;$('#save').href=lastUrl;$('#shot').hidden=false}
@@ -199,7 +209,7 @@ $('#go').onclick=async()=>{$('#err').textContent='';$('#go').disabled=true;$('#g
       mode==='none'&&stream?'顔認識の読み込みに失敗しました。電波の良い場所で開き直してください。':'カメラを起動できませんでした。';
     if(stream&&mode==='none')setStatus('顔認識を読み込めませんでした（タップで再試行）')}};
 statusEl.onclick=()=>{if(stream&&mode==='none')ensureModel().catch(()=>setStatus('顔認識を読み込めませんでした（タップで再試行）'))};
-if(location.search.includes('debug'))window.__reflet={measure,drawEars,EARS,IDX,setDesign:d=>{design=d}};
+if(location.search.includes('debug'))window.__reflet={measure,drawEars,EARS,IDX,applyFaces,setDesign:d=>{design=d}};
 $('#flip').onclick=async()=>{facing=facing==='user'?'environment':'user';try{await startCam()}catch(e){facing=facing==='user'?'environment':'user';setStatus('カメラを切り替えられませんでした');try{await startCam()}catch(_){}}};
 $('#close').onclick=()=>{stopCam();faces=[];tracks=[];$('#start').hidden=false;$('#go').disabled=false;$('#go').textContent='カメラを起動'};
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(running){stopCam();resumeOnShow=true}}else if(resumeOnShow){resumeOnShow=false;startCam().catch(()=>{})}});

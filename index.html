@@ -289,9 +289,11 @@ const NO_CAM_REPLY='カメラを使えないため、返事できません。ブ
 function fileShoot(p){if(p.parent){toast(NO_CAM_REPLY);return}pending=p;cam.value='';cam.click()}
 function shoot(thread,parent){if(!canPost()||busy)return;const p={thread,parent};
   if(window.RefletCam&&navigator.mediaDevices&&navigator.mediaDevices.getUserMedia){const par=parent&&shots.find(s=>s.id===parent);
-    window.RefletCam.open({replySrc:par?par.src:null,onShot:async b=>{try{openEditor(await shrink(b),p)}catch(e){toast('写真を読み込めませんでした')}},
+    window.RefletCam.open({replySrc:par?par.src:null,onShot:async(b,fcs)=>{try{openEditor(await shrink(b),p,fcs)}catch(e){toast('写真を読み込めませんでした')}},
       onFail:()=>{if(p.parent){toast(NO_CAM_REPLY);return}toast('カメラを起動できませんでした。標準のカメラで撮ります');fileShoot(p)}})}
   else fileShoot(p)}
+/* 顔認識の学習データ（約3〜4MB）は、撮影ボタンや「撮って返す」に触れた時点で読み始める（ページを開いただけでは読まない） */
+document.addEventListener('pointerdown',e=>{if(e.target.closest&&e.target.closest('#camBtn,#camTop,.slot')&&window.RefletCam)window.RefletCam.preload()},true);
 camBtn.onclick=()=>shoot(null,null);$('#camTop').onclick=()=>shoot(null,null);
 cam.addEventListener('change',async()=>{const f=cam.files&&cam.files[0];if(!f||!pending)return;const p=pending;pending=null;if(p.parent)return;
   try{openEditor(await shrink(f),p)}catch(e){toast('写真を読み込めませんでした。もう一度撮ってください')}});
@@ -343,18 +345,39 @@ const HINT={none:'そのままの写真です。下から加工を選べます',
 for(const[k,n,g]of FX){const b=el('button');b.dataset.fx=k;b.setAttribute('aria-pressed','false');const ic=el('span','ic');ic.innerHTML='<svg class="i" viewBox="0 0 24 24">'+IC[k]+'</svg>';b.append(ic,el('span',null,n));b.onclick=()=>{fx=k;syncFx();redraw()};$(g==='cute'?'#fxCute':'#fxFun').append(b)}
 function faceMsg(){return found?`顔を${found}人見つけました。ずれていたら顔（鼻のあたり）をタップして直せます`:'顔が見つかりませんでした。鼻のあたりをタップして位置を合わせてください'}
 function syncFx(){document.querySelectorAll('.fx button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.fx===fx?'true':'false'));$('#edHint').textContent=POS.has(fx)?faceMsg():HINT[fx];$('#edSizeRow').hidden=!POS.has(fx)}
-function manualFace(nx,ny){const w=.42*Math.min(cv.width,cv.height);return{x:nx-w/2,y:ny-.6*w,w,h:w}}
-function openEditor(c,p){base=c;edP=p;cv.width=c.width;cv.height=c.height;fx='none';sizeIn.value=1;found=0;faces=[];syncFx();$('#edHint').textContent='顔を探しています…';ed.hidden=false;ed.scrollTop=0;redraw();
-  setTimeout(()=>{let f=[];try{f=detectFaces(c)}catch(e){}if(base!==c)return;found=f.length;faces=f.length?f:[manualFace(c.width/2,c.height*.5)];syncFx();redraw()},60)}
+/* 顔の表し方：7つの特徴点 [額, あご, 顔の左端, 右端, 左目, 右目, 鼻] を写真上のピクセル座標で持つ（カメラの顔認識と同じ並び）。
+   カメラで撮った写真は、シャッターを押した瞬間の顔の位置（写真の幅・高さに対する割合）をそのまま使う。
+   ファイルから取り込んだ写真など位置が無いときだけ、正面の顔を探す検出（LBP）とタップでの位置合わせを使う。 */
+function boxToPts(b){const cx=b.x+b.w/2;return[[cx,b.y-.15*b.h],[cx,b.y+1.05*b.h],[b.x+.02*b.w,b.y+.55*b.h],[b.x+.98*b.w,b.y+.55*b.h],[b.x+.25*b.w,b.y+.38*b.h],[b.x+.75*b.w,b.y+.38*b.h],[cx,b.y+.64*b.h]]}
+function manualFace(nx,ny){const w=.42*Math.min(cv.width,cv.height);return boxToPts({x:nx-w/2,y:ny-.64*w,w,h:w})}
+let faceSrc='none';
+function openEditor(c,p,camFaces){base=c;edP=p;cv.width=c.width;cv.height=c.height;fx='none';sizeIn.value=1;found=0;faces=[];ed.hidden=false;ed.scrollTop=0;
+  if(camFaces&&camFaces.length){faces=camFaces.map(f=>f.map(([u,v])=>[u*c.width,v*c.height]));found=faces.length;faceSrc='cam';syncFx();redraw();return}
+  faceSrc='lbp';syncFx();$('#edHint').textContent='顔を探しています…';redraw();
+  setTimeout(()=>{let f=[];try{f=detectFaces(c)}catch(e){}if(base!==c)return;found=f.length;faces=f.length?f.map(boxToPts):[manualFace(c.width/2,c.height*.5)];syncFx();redraw()},60)}
 const redraw=()=>{cancelAnimationFrame(raf);raf=requestAnimationFrame(draw)};
+if(location.search.includes('debug'))window.__refletEd={openEditor,detectFaces,boxToPts,draw,setFx:k=>{fx=k;syncFx()},faces:()=>faces};
 function rng(seed){let t=seed;return()=>{t=(t*1664525+1013904223)%4294967296;return t/4294967296}}
-function scaled(f){const k=+sizeIn.value,cx=f.x+f.w/2,cy=f.y+f.h*.6,w=f.w*k;return{x:cx-w/2,y:cy-.6*w,w,h:w}}
-function geo(f){return{cx:f.x+f.w/2,eyeY:f.y+.38*f.h,eL:f.x+.3*f.w,eR:f.x+.7*f.w,noseY:f.y+.64*f.h,cheekY:f.y+.7*f.h,top:f.y-.38*f.h,w:f.w,h:f.h}}
+function scaled(f){const k=+sizeIn.value,n=f[6];return f.map(([x,y])=>[n[0]+(x-n[0])*k,n[1]+(y-n[1])*k])}   /* 大きさの調整は鼻を中心に */
+function geo(f){/* 特徴点から、顔の向き（傾き）・大きさと、鼻を原点にした「顔の中の座標」を作る */
+  const P=f.map(([x,y])=>({x,y})),[top,chin,L,R,eL,eR,nose]=P;
+  let ux=top.x-chin.x,uy=top.y-chin.y;const H=Math.hypot(ux,uy)||1;ux/=H;uy/=H;
+  let rx=-uy,ry=ux;                                                       /* 頭の上方向を90度回した向き＝写真の上での顔の右 */
+  let ex=eR.x-eL.x,ey=eR.y-eL.y;if(ex*rx+ey*ry<0){ex=-ex;ey=-ey}const en=Math.hypot(ex,ey);
+  if(en>0){rx=(rx+ex/en)/2;ry=(ry+ey/en)/2;const n=Math.hypot(rx,ry);rx/=n;ry/=n}          /* 目を結ぶ線で傾きを補正 */
+  const w=Math.hypot(R.x-L.x,R.y-L.y)||H*.8;
+  const loc=p=>({u:(p.x-nose.x)*rx+(p.y-nose.y)*ry,v:-(p.x-nose.x)*ry+(p.y-nose.y)*rx});
+  const img=(u,v)=>({x:nose.x+u*rx-v*ry,y:nose.y+u*ry+v*rx});
+  const a=loc(eL),b=loc(eR);
+  return{nose,rx,ry,roll:Math.atan2(ry,rx),w,H,top:loc(top),img,mid:{x:(top.x+chin.x)/2,y:(top.y+chin.y)/2},
+    eyes:[img(a.u*.78,a.v),img(b.u*.78,b.v)]}}                           /* 目の中心は外側の端より少し内側 */
 function draw(){if(!base)return;const W=cv.width,H=cv.height,x=cv.getContext('2d');x.globalCompositeOperation='source-over';x.globalAlpha=1;x.drawImage(base,0,0);
-  const fs=faces.map(scaled);
-  if(fx==='soft')soft(x,W,H,1);else if(fx==='kira'){soft(x,W,H,.5);kira(x,W,H)}else if(fx==='heart'){soft(x,W,H,.4);fs.forEach(f=>heart(x,geo(f)))}else if(fx==='cat')fs.forEach(f=>cat(x,geo(f)));
-  else if(POS.has(fx))fs.forEach(f=>{const g=geo(f);if(fx==='big'){warp(x,W,H,g.eL,g.eyeY,g.w*.2,'big');warp(x,W,H,g.eR,g.eyeY,g.w*.2,'big')}else if(fx==='long')warp(x,W,H,g.cx,f.y+.55*f.h,g.w*.6,'long');else if(fx==='swirl')warp(x,W,H,g.cx,g.noseY,g.w*.58,'swirl');else warp(x,W,H,g.cx,f.y+.5*f.h,g.w*.62,'tiny')});
-  rings.textContent='';const sc=cv.clientWidth/W;if(POS.has(fx)&&sc)fs.forEach(f=>{const r=el('div','ring');r.style.left=f.x*sc+'px';r.style.top=(f.y-.3*f.h)*sc+'px';r.style.width=f.w*sc+'px';r.style.height=f.h*1.45*sc+'px';rings.append(r)})}
+  const gs=faces.map(f=>geo(scaled(f)));
+  if(fx==='soft')soft(x,W,H,1);else if(fx==='kira'){soft(x,W,H,.5);kira(x,W,H)}else if(fx==='heart'){soft(x,W,H,.4);gs.forEach(g=>heart(x,g))}else if(fx==='cat')gs.forEach(g=>cat(x,g));
+  else if(POS.has(fx))gs.forEach(g=>{if(fx==='big')g.eyes.forEach(e=>warp(x,W,H,e.x,e.y,g.w*.2,'big',g.rx,g.ry));
+    else if(fx==='long')warp(x,W,H,g.mid.x,g.mid.y,g.w*.6,'long',g.rx,g.ry);else if(fx==='swirl')warp(x,W,H,g.nose.x,g.nose.y,g.w*.58,'swirl',g.rx,g.ry);else warp(x,W,H,g.mid.x,g.mid.y,g.w*.62,'tiny',g.rx,g.ry)});
+  rings.textContent='';const sc=cv.clientWidth/W;
+  if(POS.has(fx)&&sc)gs.forEach(g=>{const r=el('div','ring'),rw=g.w,rh=g.H*1.3;r.style.left=(g.mid.x-rw/2)*sc+'px';r.style.top=(g.mid.y-rh*.56)*sc+'px';r.style.width=rw*sc+'px';r.style.height=rh*sc+'px';r.style.transformOrigin='50% 56%';r.style.transform=`rotate(${g.roll}rad)`;rings.append(r)})}
 function soft(x,W,H,a){const t=document.createElement('canvas');t.width=Math.max(1,W/14|0);t.height=Math.max(1,H/14|0);t.getContext('2d').drawImage(cv,0,0,t.width,t.height);
   x.save();x.globalAlpha=.32*a;x.imageSmoothingQuality='high';x.drawImage(t,0,0,W,H);x.globalAlpha=1;x.globalCompositeOperation='screen';x.fillStyle=`rgba(255,214,228,${.22*a})`;x.fillRect(0,0,W,H);
   x.globalCompositeOperation='source-over';const g=x.createRadialGradient(W/2,H/2,Math.min(W,H)*.3,W/2,H/2,Math.max(W,H)*.75);g.addColorStop(0,'rgba(255,255,255,0)');g.addColorStop(1,`rgba(255,255,255,${.38*a})`);x.fillStyle=g;x.fillRect(0,0,W,H);x.restore()}
@@ -365,26 +388,31 @@ function kira(x,W,H){const R=rng(11),u=W/600;x.save();x.globalCompositeOperation
   for(let i=0;i<30;i++){x.fillStyle=i%3?'rgba(255,255,255,.95)':'rgba(255,236,250,.95)';star(x,R()*W,R()*H,(3+R()*11)*u)}x.restore()}
 function heartP(x,hx,hy,s){x.beginPath();x.moveTo(hx,hy+s*.35);x.bezierCurveTo(hx-s*.05,hy+s*.3,hx-s*.5,hy+s*.05,hx-s*.5,hy-s*.2);x.bezierCurveTo(hx-s*.5,hy-s*.45,hx-s*.15,hy-s*.55,hx,hy-s*.3);
   x.bezierCurveTo(hx+s*.15,hy-s*.55,hx+s*.5,hy-s*.45,hx+s*.5,hy-s*.2);x.bezierCurveTo(hx+s*.5,hy+s*.05,hx+s*.05,hy+s*.3,hx,hy+s*.35);x.fill()}
-function blush(x,g){for(const d of[-1,1]){const bx=g.cx+d*g.w*.3,by=g.cheekY,rr=g.w*.14,gr=x.createRadialGradient(bx,by,0,bx,by,rr);gr.addColorStop(0,'rgba(255,130,165,.45)');gr.addColorStop(1,'rgba(255,130,165,0)');x.fillStyle=gr;x.fillRect(bx-rr,by-rr,rr*2,rr*2)}}
-function cat(x,g){const w=g.w;x.save();blush(x,g);
-  for(const d of[-1,1]){const ex=g.cx+d*w*.36,by=g.top+w*.3,ew=w*.2,eh=w*.46;x.shadowColor='rgba(80,60,120,.3)';x.shadowBlur=w*.04;x.fillStyle='#fbe3ea';
+/* ネコ・ハートは「顔の中の座標」（鼻が原点、u＝顔の右、v＝顔の下）で描くので、顔が傾いていても向きがそろう */
+function blush(x,g){for(const d of[-1,1]){const bx=d*g.w*.3,by=g.w*.06,rr=g.w*.14,gr=x.createRadialGradient(bx,by,0,bx,by,rr);gr.addColorStop(0,'rgba(255,130,165,.45)');gr.addColorStop(1,'rgba(255,130,165,0)');x.fillStyle=gr;x.fillRect(bx-rr,by-rr,rr*2,rr*2)}}
+function cat(x,g){const w=g.w;x.save();x.translate(g.nose.x,g.nose.y);x.rotate(g.roll);blush(x,g);
+  for(const d of[-1,1]){const ex=d*w*.36,by=g.top.v-w*.02,ew=w*.2,eh=w*.46;x.shadowColor='rgba(80,60,120,.3)';x.shadowBlur=w*.04;x.fillStyle='#fbe3ea';
     x.beginPath();x.moveTo(ex-ew,by);x.lineTo(ex+d*w*.05,by-eh);x.lineTo(ex+ew,by);x.closePath();x.fill();x.shadowBlur=0;x.fillStyle='#f6a8c1';
     x.beginPath();x.moveTo(ex-ew*.55,by-eh*.08);x.lineTo(ex+d*w*.04,by-eh*.72);x.lineTo(ex+ew*.55,by-eh*.08);x.closePath();x.fill()}
-  x.fillStyle='#f4899f';x.beginPath();x.moveTo(g.cx-w*.05,g.noseY-w*.02);x.lineTo(g.cx+w*.05,g.noseY-w*.02);x.lineTo(g.cx,g.noseY+w*.04);x.closePath();x.fill();
+  x.fillStyle='#f4899f';x.beginPath();x.moveTo(-w*.05,-w*.02);x.lineTo(w*.05,-w*.02);x.lineTo(0,w*.04);x.closePath();x.fill();
   x.strokeStyle='rgba(255,255,255,.95)';x.lineWidth=Math.max(2,w*.012);x.lineCap='round';x.shadowColor='rgba(60,40,90,.35)';x.shadowBlur=w*.02;
-  for(const d of[-1,1])for(const k of[-1,0,1]){x.beginPath();x.moveTo(g.cx+d*w*.14,g.noseY+w*.05+k*w*.04);x.lineTo(g.cx+d*w*.5,g.noseY+k*w*.09);x.stroke()}x.restore()}
-function heart(x,g){x.save();blush(x,g);const R=rng(5),cols=['#ff8fb1','#f6a8c1','#c8b2f7','#ffb3c7','#ff9ec4'],cy=g.top+g.h*.68;x.shadowColor='rgba(255,255,255,.9)';x.shadowBlur=g.w*.05;
-  for(let i=0;i<9;i++){const a=Math.PI*(1.02+i*.12)+R()*.05,d=g.w*(.78+R()*.12);x.fillStyle=cols[i%5];heartP(x,g.cx+Math.cos(a)*d,cy+Math.sin(a)*d*.9,g.w*(.1+R()*.07))}x.restore()}
-function warp(x,W,H,cx,cy,r,k){const src=x.getImageData(0,0,W,H),dst=x.createImageData(W,H),S=src.data,D=dst.data;D.set(S);
-  const ry=k==='long'?r*1.25:r,x0=Math.max(0,cx-r|0),x1=Math.min(W-1,cx+r|0),y0=Math.max(0,cy-ry|0),y1=Math.min(H-1,cy+ry|0);
-  for(let py=y0;py<=y1;py++)for(let px=x0;px<=x1;px++){const dx=px-cx,dy=py-cy,t=Math.sqrt(dx*dx/(r*r)+dy*dy/(ry*ry));if(t>=1)continue;const e=(1-t)*(1-t);let sx=px,sy=py;
-    if(k==='big'){const f=1-.55*e;sx=cx+dx*f;sy=cy+dy*f}else if(k==='tiny'){const f=1+.9*e;sx=cx+dx*f;sy=cy+dy*f}else if(k==='long'){sy=cy+dy*(1-.5*e)}else{const a=3.2*e,c=Math.cos(a),s2=Math.sin(a);sx=cx+dx*c-dy*s2;sy=cy+dx*s2+dy*c}
-    sx=Math.min(W-1,Math.max(0,sx|0));sy=Math.min(H-1,Math.max(0,sy|0));const i=(py*W+px)*4,j=(sy*W+sx)*4;D[i]=S[j];D[i+1]=S[j+1];D[i+2]=S[j+2];D[i+3]=255}
-  x.putImageData(dst,0,0)}
-let dragging=false,drag=-1;
-function setPos(e,start){const b=cv.getBoundingClientRect(),px=(e.clientX-b.left)/b.width*cv.width,py=(e.clientY-b.top)/b.height*cv.height,k=+sizeIn.value;
-  if(start){drag=-1;let best=1e9;faces.forEach((f,i)=>{const d=Math.hypot(f.x+f.w/2-px,f.y+f.h*.6-py);if(d<best){best=d;drag=i}});if(drag<0){faces=[manualFace(px,py)];drag=0}}
-  const f=faces[drag];faces[drag]={x:px-f.w/2,y:py-.6*f.h,w:f.w,h:f.h};redraw()}
+  for(const d of[-1,1])for(const k of[-1,0,1]){x.beginPath();x.moveTo(d*w*.14,w*.05+k*w*.04);x.lineTo(d*w*.5,k*w*.09);x.stroke()}x.restore()}
+function heart(x,g){x.save();x.translate(g.nose.x,g.nose.y);x.rotate(g.roll);blush(x,g);const R=rng(5),cols=['#ff8fb1','#f6a8c1','#c8b2f7','#ffb3c7','#ff9ec4'],cy=g.top.v+g.H*.38;x.shadowColor='rgba(255,255,255,.9)';x.shadowBlur=g.w*.05;
+  for(let i=0;i<9;i++){const a=Math.PI*(1.02+i*.12)+R()*.05,d=g.w*(.78+R()*.12);x.fillStyle=cols[i%5];heartP(x,Math.cos(a)*d,cy+Math.sin(a)*d*.9,g.w*(.1+R()*.07))}x.restore()}
+function warp(x,W,H,cx,cy,r,k,rx=1,ry=0){/* 顔のまわりの四角い範囲だけを取り出して処理する（写真全体はコピーしない） */
+  const rv=k==='long'?r*1.25:r,R=Math.ceil(Math.max(r,rv))+1,x0=Math.max(0,Math.floor(cx-R)),y0=Math.max(0,Math.floor(cy-R)),x1=Math.min(W,Math.ceil(cx+R)),y1=Math.min(H,Math.ceil(cy+R)),bw=x1-x0,bh=y1-y0;
+  if(bw<2||bh<2)return;const src=x.getImageData(x0,y0,bw,bh),dst=x.createImageData(bw,bh),S=src.data,D=dst.data;D.set(S);
+  for(let py=y0;py<y1;py++)for(let px=x0;px<x1;px++){const dx=px-cx,dy=py-cy,lu=dx*rx+dy*ry,lv=-dx*ry+dy*rx,t=Math.sqrt(lu*lu/(r*r)+lv*lv/(rv*rv));if(t>=1)continue;const e=(1-t)*(1-t);let sx=px,sy=py;
+    if(k==='big'){const f=1-.55*e;sx=cx+dx*f;sy=cy+dy*f}else if(k==='tiny'){const f=1+.9*e;sx=cx+dx*f;sy=cy+dy*f}
+    else if(k==='long'){const v2=lv*(1-.5*e);sx=cx+lu*rx-v2*ry;sy=cy+lu*ry+v2*rx}                    /* 顔の上下の向きにのばす */
+    else{const a=3.2*e,c=Math.cos(a),s2=Math.sin(a);sx=cx+dx*c-dy*s2;sy=cy+dx*s2+dy*c}
+    sx=Math.min(x1-1,Math.max(x0,sx|0));sy=Math.min(y1-1,Math.max(y0,sy|0));const i=((py-y0)*bw+(px-x0))*4,j=((sy-y0)*bw+(sx-x0))*4;D[i]=S[j];D[i+1]=S[j+1];D[i+2]=S[j+2];D[i+3]=255}
+  x.putImageData(dst,x0,y0)}
+let dragging=false,drag=-1,dragFrom=null;
+function setPos(e,start){/* タップした所に一番近い顔（鼻）を動かす。指を動かすと顔の位置もついてくる */
+  const b=cv.getBoundingClientRect(),px=(e.clientX-b.left)/b.width*cv.width,py=(e.clientY-b.top)/b.height*cv.height;
+  if(start){drag=-1;let best=1e9;faces.forEach((f,i)=>{const d=Math.hypot(f[6][0]-px,f[6][1]-py);if(d<best){best=d;drag=i}});if(drag<0){faces=[manualFace(px,py)];drag=0}}
+  const f=faces[drag],dx=px-f[6][0],dy=py-f[6][1];faces[drag]=f.map(([x,y])=>[x+dx,y+dy]);redraw()}
 cv.addEventListener('pointerdown',e=>{if(!POS.has(fx))return;dragging=true;try{cv.setPointerCapture(e.pointerId)}catch(_){}setPos(e,true)});
 cv.addEventListener('pointermove',e=>{if(dragging)setPos(e,false)});cv.addEventListener('pointerup',()=>dragging=false);cv.addEventListener('pointercancel',()=>dragging=false);
 sizeIn.addEventListener('input',redraw);addEventListener('resize',()=>{if(!ed.hidden)redraw()});
@@ -571,7 +599,7 @@ function applyFaces(list,W,H){/* 認識結果を「目標の位置」として�
   tracks.forEach(t=>t.used=false);
   for(const p of list){const m=measure(p,W,H);if(!m)continue;let best=null,bd=1e9;
     for(const t of tracks){if(t.used)continue;const d=Math.hypot(t.tgt.cx-m.cx,t.tgt.cy-m.cy);if(d<bd){bd=d;best=t}}
-    if(!best||bd>m.fw*.9){tracks.push({cur:{...m},tgt:m,used:true})}else{best.tgt=m;best.used=true}}
+    if(!best||bd>m.fw*.9){tracks.push({cur:{...m},tgt:m,lm:p,used:true})}else{best.tgt=m;best.lm=p;best.used=true}}   /* lm＝最新の特徴点（加工画面へ渡す） */
   tracks=tracks.filter(t=>t.used)}
 function ease(){/* 毎コマ、今の位置を目標へ少しずつ近づける。認識の合間も耳がなめらかに動く */
   for(const t of tracks){const c=t.cur,g=t.tgt,dist=Math.hypot(g.cx-c.cx,g.cy-c.cy),a=Math.min(.8,Math.max(.35,dist/(g.fw*.08)));
@@ -586,7 +614,7 @@ let vfc=0,frameNo=0;
    顔認識はカメラの新しいコマごと、耳の描き直しは画面の書き換えごと（60〜120回/秒）に行う */
 function schedule(){if(!running)return;if(vid.requestVideoFrameCallback)vfc=vid.requestVideoFrameCallback(onFrame);else setTimeout(onFrame,33)}
 function onFrame(){if(!running)return;schedule();
-  if(vid.readyState<2||!vid.videoWidth||design==='none')return;const W=vid.videoWidth,H=vid.videoHeight;frameNo++;
+  if(vid.readyState<2||!vid.videoWidth)return;const W=vid.videoWidth,H=vid.videoHeight;frameNo++;   /* 猫耳なしでも顔は追い続ける（加工画面で使うため） */
   if(mode==='worker'&&!workerBusy){workerBusy=true;const sw=Math.min(480,W),sh=Math.round(H*sw/W);
     createImageBitmap(vid,{resizeWidth:sw,resizeHeight:sh}).catch(()=>createImageBitmap(vid)).then(b=>worker.postMessage({type:'frame',bmp:b},[b])).catch(()=>{workerBusy=false})}
   else if(mode==='main'&&landmarker&&frameNo%2===0){let res=null;try{res=landmarker.detectForVideo(vid,performance.now())}catch(e){}
@@ -606,7 +634,8 @@ function draw(){if(!running)return;raf=requestAnimationFrame(draw);
 $('#kShutter').onclick=()=>{if(!running||!vid.videoWidth||!opts)return;const fl=$('#kFlash');fl.style.opacity=.8;setTimeout(()=>fl.style.opacity=0,120);
   const W=vid.videoWidth,H=vid.videoHeight,pc=document.createElement('canvas');pc.width=W;pc.height=H;const px=pc.getContext('2d');
   if(facing==='user')px.setTransform(-1,0,0,1,W,0);px.drawImage(vid,0,0,W,H);if(design!=='none')for(const t of tracks)drawEars(px,t.cur);
-  const o=opts;pc.toBlob(b=>{if(!b)return;closeCam();o.onShot(b)},'image/jpeg',.92)};
+  const fcs=tracks.filter(t=>t.lm).map(t=>t.lm.map(([x,y])=>[facing==='user'?1-x:x,y]));   /* 写真と同じく左右反転した、割合（0〜1）の顔の位置 */
+  const o=opts;pc.toBlob(b=>{if(!b)return;closeCam();o.onShot(b,fcs)},'image/jpeg',.92)};
 /* ---------- 開く・切り替え・閉じる ---------- */
 function closeCam(){stopCam();tracks=[];camEl.hidden=true;opts=null}
 window.RefletCam={open(o){opts=o;const r=$('#kReply');r.textContent='';r.hidden=!o.replySrc;if(o.replySrc){const i=new Image();i.alt='';i.src=o.replySrc;r.append(i)}
@@ -619,6 +648,7 @@ $('#kFlip').onclick=async()=>{facing=facing==='user'?'environment':'user';try{aw
 $('#kClose').onclick=closeCam;
 let resumeOnShow=false;
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(running){stopCam();resumeOnShow=true}}else if(resumeOnShow&&!camEl.hidden){resumeOnShow=false;startCam().catch(()=>{})}});
-setTimeout(()=>ensureModel().catch(()=>{}),1500);   /* カメラを開く前に顔認識を準備しておく */
+window.RefletCam.preload=()=>{ensureModel().catch(()=>{})};
+if(location.search.includes('debug'))window.__reflet={applyFaces,tracks:()=>tracks};
 </script>
 </body></html>

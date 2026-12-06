@@ -418,7 +418,21 @@ cv.addEventListener('pointermove',e=>{if(dragging)setPos(e,false)});cv.addEventL
 sizeIn.addEventListener('input',redraw);addEventListener('resize',()=>{if(!ed.hidden)redraw()});
 $('#edCancel').onclick=()=>{ed.hidden=true;edP=null;base=null};
 $('#edRetake').onclick=()=>{if(!edP)return;const p=edP;ed.hidden=true;edP=null;base=null;shoot(p.thread,p.parent)};
-$('#edSend').onclick=async()=>{if(!edP)return;const p=edP;draw();const blob=await new Promise(res=>cv.toBlob(res,'image/jpeg',.85));if(!blob){toast('うまく作れませんでした');return}ed.hidden=true;edP=null;base=null;send(blob,p)};
+/* 写真の圧縮：1枚150KB以下にする（Firestoreの1文書の上限1MiBに、文字列にしたときの約1.33倍の膨らみと他の項目を見込んだ安全な大きさ）
+   手順：長辺1080px・画質0.85で作る → 大きすぎたら画質を段階的に下げる → それでも大きければ長辺を小さくする */
+const MAX_BYTES=150*1024,SIDES=[1080,960,840,720,600],QUALS=[.85,.78,.7,.62,.55];
+async function compress(src){const enc=(c,q)=>new Promise(r=>c.toBlob(r,'image/jpeg',q));
+  for(const side of SIDES){const k=Math.min(1,side/Math.max(src.width,src.height));let c=src;
+    if(k<1){c=document.createElement('canvas');c.width=Math.round(src.width*k);c.height=Math.round(src.height*k);const x=c.getContext('2d');x.imageSmoothingQuality='high';x.drawImage(src,0,0,c.width,c.height)}
+    for(const q of QUALS){const b=await enc(c,q);if(!b)return null;if(b.size<=MAX_BYTES)return{blob:b,w:c.width,h:c.height,q,bytes:b.size};
+      if(b.size>MAX_BYTES*2.2)break}}                                   /* 画質を下げても届かない大きさなら、すぐ次の小さい長辺へ */
+  return null}
+$('#edSend').onclick=async()=>{if(!edP)return;const p=edP,btn=$('#edSend');draw();btn.disabled=true;btn.textContent='写真を整えています…';
+  let r=null;try{r=await compress(cv)}catch(e){}
+  btn.disabled=false;btn.textContent='この写真を送る';
+  if(!r||r.bytes>MAX_BYTES){toast('写真を小さくできなかったため、送れませんでした。撮り直してください');return}   /* 送る前に最終サイズを必ず確認 */
+  ed.hidden=true;edP=null;base=null;send(r.blob,p)};
+if(location.search.includes('debug'))window.__refletCompress=compress;
 
 /* スライドショーと10連鎖 */
 const slEl=$('#sl'),slImg=$('#slImg');

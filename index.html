@@ -188,17 +188,18 @@ nav [aria-current=page]{color:#7d6aa6}
 const $=s=>document.querySelector(s);
 const DAY=864e5,GOAL=10,COLORS=['#f0a6bd','#a9cdee','#c7b3f2','#9fd6c9','#f5c49c','#d7a8e6'];
 const main=$('#main'),stories=$('#stories'),note=$('#note'),cam=$('#cam'),camBtn=$('#camBtn');
-let db=null,assets=null,user=null,me=null,owner=false,mode='loading',view='home';
-let sim=false,botTimers=[];
-let shots=[],blocked=new Set(),reports=[],pending=null,sl=null,timer=null,busy=false,io=null;
-const names={};
+let mode='loading',view='home';
+let botTimers=[];
+let shots=[],pending=null,sl=null,timer=null,busy=false,io=null;
+const names={};   /* uid → ニックネーム（写真のデータに入っている name から作る） */
 const store={get(k,d){try{const v=JSON.parse(localStorage.getItem('tk-'+k));return v==null?d:v}catch(e){return d}},set(k,v){try{localStorage.setItem('tk-'+k,JSON.stringify(v))}catch(e){}}};
 const seen=store.get('seen',{}),cele=new Set(store.get('cele',[]));
+let blocked=new Set(store.get('blocked',[]));
 const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
 const toast=t=>{const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>e.hidden=true,3200)};
-const canPost=()=>mode==='demo'||(mode==='live'&&!!assets&&!!me);
-const myId=()=>mode==='demo'?'あなた':me;
-const nameOf=id=>mode==='demo'?id:(id===me?'あなた':(names[id]||'だれか'));
+const canPost=()=>mode==='ready';
+const myId=()=>Store.uid;
+const nameOf=id=>id===Store.uid?'あなた':(names[id]||'だれか');
 const color=id=>{let h=0;for(const c of String(id))h=(h*31+c.charCodeAt(0))>>>0;return COLORS[h%COLORS.length]};
 const av=id=>{const s=el('span','av',(nameOf(id)||'?').slice(0,1));s.style.background=color(id);return s};
 const left=g=>g[g.length-1].at+DAY-Date.now();
@@ -211,20 +212,20 @@ const isNew=g=>{const l=g[g.length-1];return l.by!==myId()&&l.at>(seen[l.thread]
 function markSeen(t,at){if((seen[t]||0)>=at)return;seen[t]=at;store.set('seen',seen);const s=stories.querySelector(`[data-t="${CSS.escape(t)}"]`);if(s)s.classList.remove('new')}
 function img(s,alt){const i=new Image();i.src=s.src;i.alt=alt||'';i.loading='lazy';return i}
 
-function render(){
+function render(){const y=scrollY;
   document.querySelectorAll('nav [data-v]').forEach(b=>b.setAttribute('aria-current',b.dataset.v===view?'page':'false'));
   camBtn.disabled=!canPost()||busy;$('#camTop').hidden=!canPost();
   const gs=groups(),open=gs.filter(g=>left(g)>0),done=gs.filter(g=>left(g)<=0);
   main.textContent='';stories.textContent='';stories.hidden=view!=='home'||!open.length;
   if(io)io.disconnect();
   ({home:()=>home(open),memo:()=>memo(done),friends:friends,me:mine})[view]();
+  scrollTo(0,y);                                          /* 描き直しても見ていた位置に戻す */
   checkCele(gs);
 }
 function home(open){
   for(const g of open){const l=g[g.length-1];const b=el('button','story'+(isNew(g)?' new':''));b.dataset.t=l.thread;b.setAttribute('aria-label',nameOf(l.by)+'からの写真');
     b.append(img(l));b.onclick=()=>{document.getElementById('t-'+l.thread)?.scrollIntoView({behavior:'smooth'});markSeen(l.thread,l.at)};stories.append(b)}
-  if(!open.length){const e=el('div','empty');e.append(el('strong',null,'続いている会話はまだありません'),el('span',null,'下のカメラで1枚撮ると、友達が写真で返事できるようになります。'));
-    if(!sim){const sb=el('button','pill','シミュレーションで試す');sb.style.marginTop='16px';sb.onclick=startSim;e.append(el('br'),sb)}main.append(e);return}
+  if(!open.length){const e=el('div','empty');e.append(el('strong',null,'続いている会話はまだありません'),el('span',null,'下のカメラで1枚撮ると、友達が写真で返事できるようになります。'));main.append(e);return}
   io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){const t=e.target.dataset.t;markSeen(t,+e.target.dataset.at)}}),{threshold:.6});
   for(const g of open){
     const sec=el('section','chain');sec.id='t-'+g[0].thread;
@@ -256,10 +257,10 @@ function friends(){
   if(!ids.length){main.append(el('p','sub','まだ誰も写真を投稿していません。'));return}
   for(const id of ids){const r=el('div','row');const bl=blocked.has(id);const b=el('button','pill'+(bl?'':' warn'),bl?'ブロック解除':'ブロック');
     b.onclick=()=>setBlock(id,!bl);r.append(av(id),el('b',null,nameOf(id)),b);main.append(r)}
-  main.append(el('p','sub','ブロックした人の写真は、あなたの画面に表示されなくなります。'));
+  main.append(el('p','sub','ブロックすると、その人の写真があなたの画面に表示されなくなります（相手からあなたの写真が見えなくなる機能ではありません）。'));
 }
 function mine(){
-  const h=el('div','me-head');h.append(av(myId()),el('b',null,mode==='live'?(names[me]&&names[me]!=='だれか'?names[me]:'あなた'):'あなた'));main.append(h);
+  const h=el('div','me-head');h.append(av(myId()),el('b',null,'あなた'));main.append(h);
   main.append(el('h2',null,'あなたが撮った写真'));
   const gs=groups(),grid=el('div','grid3');let any=false;
   for(const g of gs)g.forEach((s,i)=>{if(s.by!==myId())return;any=true;const b=el('button');const im=img(s);b.append(im);b.onclick=()=>show(g,i,false);grid.append(b)});
@@ -267,7 +268,7 @@ function mine(){
   const on=store.get('bots',true),tb=el('button','pill',on?'ダミーの友達の返事：オン':'ダミーの友達の返事：オフ');tb.style.margin='18px 16px 0';
   tb.onclick=()=>{store.set('bots',!on);render()};main.append(tb);
   const cb=el('button','pill warn','テストのデータを消して最初からにする');cb.style.margin='10px 16px 0';
-  cb.onclick=async()=>{if(cb.dataset.ok!=='1'){cb.dataset.ok='1';cb.textContent='もう一度押すと消します';return}await IDB.clear();try{localStorage.clear()}catch(e){}location.reload()};main.append(cb);
+  cb.onclick=async()=>{if(cb.dataset.ok!=='1'){cb.dataset.ok='1';cb.textContent='もう一度押すと消します';return}shots.forEach(freeSrc);await Store.clearAll();location.reload()};main.append(cb);
   main.append(el('p','sub','テスト版です。写真はこのスマホの中だけに保存され、撮影場所などの位置情報は取り除いています。'));
 }
 
@@ -277,21 +278,22 @@ function menu(s){sheet.textContent='';const add=(t,f,w)=>{const b=el('button',w?
   if(s.by===myId())add('この写真を削除する',()=>removeShot(s),1);else{add('通報する',()=>report(s),1);add('この人をブロック',()=>setBlock(s.by,true),1)}
   add('キャンセル');sheetWrap.hidden=false}
 sheetWrap.onclick=e=>{if(e.target===sheetWrap)sheetWrap.hidden=true};
-async function removeShot(s){try{if(mode==='live')await db.collection('shots').doc(s.id).delete();else{shots=shots.filter(x=>x.id!==s.id);IDB.del(s.id);render()}toast('削除しました')}catch(e){toast('削除できませんでした')}}
-async function report(s){try{if(mode==='live'){const ref=db.doc('reports/'+me);const cur=await ref.get();const items=((cur.exists&&cur.data().items)||[]).slice(-49);
-  items.push({shot:s.id,by:s.by,at:Date.now()});await ref.set({items})}toast('通報しました。管理者が確認します')}catch(e){toast('通報できませんでした')}}
-async function setBlock(id,on){on?blocked.add(id):blocked.delete(id);render();toast(on?'ブロックしました':'ブロックを解除しました');
-  if(mode==='live'){try{await db.doc('data/users/'+me+'/prefs').set({blocked:[...blocked]})}catch(e){toast('保存できませんでした')}}}
+async function removeShot(s){try{await Store.remove(s);shots=shots.filter(x=>x.id!==s.id);freeSrc(s);render();toast('削除しました')}catch(e){toast('削除できませんでした')}}
+async function report(s){try{await Store.report(s);toast(Store.kind==='local'?'通報を記録しました（テスト版では送信されません）':'通報を送りました')}catch(e){toast('通報できませんでした')}}
+async function setBlock(id,on){on?blocked.add(id):blocked.delete(id);render();toast(on?'ブロックしました（あなたの画面にだけ反映されます）':'ブロックを解除しました');
+  try{await Store.saveBlocked(blocked)}catch(e){toast('保存できませんでした')}}
 
 /* 撮影と投稿 */
-function fileShoot(p){pending=p;cam.value='';cam.click()}
+/* カメラが使えないときの予備（ファイル選択）は、新しい投稿だけに使う。返事は必ずこのアプリのカメラで撮る（ルール4） */
+const NO_CAM_REPLY='カメラを使えないため、返事できません。ブラウザの設定でカメラを許可してください';
+function fileShoot(p){if(p.parent){toast(NO_CAM_REPLY);return}pending=p;cam.value='';cam.click()}
 function shoot(thread,parent){if(!canPost()||busy)return;const p={thread,parent};
   if(window.RefletCam&&navigator.mediaDevices&&navigator.mediaDevices.getUserMedia){const par=parent&&shots.find(s=>s.id===parent);
     window.RefletCam.open({replySrc:par?par.src:null,onShot:async b=>{try{openEditor(await shrink(b),p)}catch(e){toast('写真を読み込めませんでした')}},
-      onFail:()=>{toast('カメラを起動できませんでした。標準のカメラで撮ります');fileShoot(p)}})}
+      onFail:()=>{if(p.parent){toast(NO_CAM_REPLY);return}toast('カメラを起動できませんでした。標準のカメラで撮ります');fileShoot(p)}})}
   else fileShoot(p)}
 camBtn.onclick=()=>shoot(null,null);$('#camTop').onclick=()=>shoot(null,null);
-cam.addEventListener('change',async()=>{const f=cam.files&&cam.files[0];if(!f||!pending)return;const p=pending;pending=null;
+cam.addEventListener('change',async()=>{const f=cam.files&&cam.files[0];if(!f||!pending)return;const p=pending;pending=null;if(p.parent)return;
   try{openEditor(await shrink(f),p)}catch(e){toast('写真を読み込めませんでした。もう一度撮ってください')}});
 async function send(blob,p){busy=true;camBtn.classList.add('busy');camBtn.disabled=true;
   try{await post(blob,p);toast(p.thread?'写真で返事しました':'投稿しました。友達の返事を待とう');if(!p.thread)go('home')}
@@ -302,10 +304,8 @@ async function shrink(f){const url=URL.createObjectURL(f);try{
   const k=Math.min(1,1080/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');
   c.width=Math.round(im.naturalWidth*k);c.height=Math.round(im.naturalHeight*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
   return c}finally{URL.revokeObjectURL(url)}}
-async function post(blob,p){const now=Date.now();
-  if(mode==='live'){const a=await assets.upload(blob);const ref=db.collection('shots').doc();const t=p.thread||ref.id;
-    await ref.set({thread:t,parent:p.parent||null,asset:a.id,by:me,at:now});markSeen(t,now)}
-  else{const id='d'+now,t=p.thread||id,s={id,thread:t,parent:p.parent||null,src:URL.createObjectURL(blob),data:blob,by:'あなた',at:now};shots.push(s);saveShot(s);markSeen(t,now);botReply(t)}}
+async function post(blob,p){const s=await Store.add({thread:p.thread||null,parent:p.parent||null,img:blob});
+  shots.push(s);names[s.by]=s.name;markSeen(s.thread,s.at);if(Store.kind==='local')botReply(s.thread)}
 
 
 /* 顔加工エディタ（顔の自動検出つき） */
@@ -424,36 +424,59 @@ function pic(k){const c=document.createElement('canvas');c.width=480;c.height=60
   if(k==='cafe'){bg('#d9cdbf','#bfae9b');o(240,300,170,170,'#efe9e1');o(240,300,110,110,'#fff');o(240,300,86,86,'#b88a63');o(240,300,40,26,'#f1e2cf')}
   if(k==='street'){bg('#e7e4e2','#cfcac7');x.fillStyle='#bdb7b3';x.fillRect(0,0,140,600);x.fillRect(340,0,140,600);x.fillStyle='#d9d4d0';for(let i=0;i<6;i++){x.fillRect(20,40+i*90,40,50);x.fillRect(420,40+i*90,40,50)}o(240,560,120,20,'rgba(0,0,0,.08)')}
   return c.toDataURL('image/jpeg',.85)}
-function startDemo(){if(mode!=='loading')return;mode='demo';seedDemo();
-  note.textContent='お試しモード：見本の写真で動いています。撮った写真はこの画面を閉じると消えます。';render()}
 function seedDemo(){const n=Date.now(),h=36e5;const K=['sunset','street','latte','rose','sky','cafe','flower','sunset','street','rose'],P=['さき','みお','ゆい','あなた'];
-  const mk=(t,k,by,ago,i)=>{const d=pic(k);return{id:t+i,thread:t,parent:null,src:d,data:d,by,at:n-ago}};
+  const mk=(t,k,by,ago,i)=>{const d=pic(k),u=by==='あなた'?Store.uid:'bot-'+by;return{id:t+i,thread:t,parent:null,by:u,name:by,at:n-ago,img:d,src:d}};
   shots=[mk('A','sky','ゆい',5*h,0),mk('A','latte','さき',4*h,1),mk('A','flower','みお',3*h,2)];
   for(let i=0;i<9;i++)shots.push(mk('B',K[i],P[i%4],(20-i*2)*h,i));
   ['cafe','rose','sky','latte'].forEach((k,i)=>shots.push(mk('C',k,P[i],3*DAY-i*h,i)));
   K.forEach((k,i)=>shots.push(mk('D',k,P[(i+1)%4],6*DAY-i*h,i)));cele.add('D')}
 const BOTS=['さき','みお','ゆい','けんと'],KINDS=['sky','latte','flower','sunset','rose','cafe','street'];
 const pick=a=>a[Math.floor(Math.random()*a.length)];
-function startSim(){botTimers.forEach(clearTimeout);botTimers=[];mode='demo';sim=true;shots=[];seedDemo();
-  note.textContent='シミュレーション中：ダミーの友達4人が、あなたの写真に自動で写真を返します。保存はされません。';go('home');
-  botTimers.push(setTimeout(()=>{const id='n'+Date.now(),by=pick(BOTS);shots.push({id,thread:id,parent:null,src:pic(pick(KINDS)),by,at:Date.now()});toast(by+'が新しく1枚投稿しました');render()},15000))}
 function botReply(t){const order=BOTS.slice().sort(()=>Math.random()-.5),n=Math.random()<.6?2:1;
   for(let i=0;i<n;i++)botTimers.push(setTimeout(()=>{const g=shots.filter(x=>x.thread===t);if(!g.length)return;const last=g.reduce((a,b)=>b.at>a.at?b:a);if(last.at+DAY<Date.now())return;
-    if(!store.get('bots',true))return;const by=order[i],id='r'+Date.now()+i,d=pic(pick(KINDS)),s={id,thread:t,parent:last.id,src:d,data:d,by,at:Date.now()};shots.push(s);saveShot(s);toast(by+'が写真で返事しました');if(sheetWrap.hidden&&slEl.hidden)render()},3500+i*5000))}
+    if(!store.get('bots',true))return;const by=order[i],id='r'+Date.now()+i,d=pic(pick(KINDS)),s={id,thread:t,parent:last.id,by:'bot-'+by,name:by,at:Date.now(),img:d,src:d};shots.push(s);names[s.by]=by;Store.put(s);toast(by+'が写真で返事しました');if(sheetWrap.hidden&&slEl.hidden)render()},3500+i*5000))}
 
-/* 保存（このスマホの中のIndexedDB） */
+/* ===== データの出し入れ ==============================================
+   写真1枚のデータの形（フェーズ2のFirestoreと同じ項目名。以後これだけを使う）
+     id      写真ID
+     thread  会話のID（最初の写真のID）
+     parent  返事した相手の写真のID（新しい投稿は null）
+     by      投稿者のID（端末内では 'local-me' / 'bot-さき' など。本番ではFirebaseのuid）
+     name    投稿時のニックネーム
+     at      投稿時刻（ミリ秒。本番ではサーバーの時刻）
+     img     画像データ（端末内では Blob または dataURL 文字列。本番では圧縮した文字列）
+   画面用に src（表示用URL）を足して使う。src は保存しない。
+   本番（Firebase）への入口はこの下の PROD だけ。無効の間は必ず端末内（デモ）で動く。 */
+const PROD={enabled:false};                                  /* フェーズ2で firebase.js を足し、ここを切り替える */
 const IDB={db:null,
   open(){return new Promise((res,rej)=>{const r=indexedDB.open('reflet',1);r.onupgradeneeded=()=>r.result.createObjectStore('shots',{keyPath:'id'});r.onsuccess=()=>{this.db=r.result;res()};r.onerror=()=>rej(r.error)})},
   all(){return new Promise(res=>{if(!this.db)return res([]);try{const q=this.db.transaction('shots').objectStore('shots').getAll();q.onsuccess=()=>res(q.result||[]);q.onerror=()=>res([])}catch(e){res([])}})},
   put(o){try{this.db&&this.db.transaction('shots','readwrite').objectStore('shots').put(o)}catch(e){}},
   del(id){try{this.db&&this.db.transaction('shots','readwrite').objectStore('shots').delete(id)}catch(e){}},
   clear(){return new Promise(res=>{try{const t=this.db.transaction('shots','readwrite');t.objectStore('shots').clear();t.oncomplete=res;t.onerror=res}catch(e){res()}})}};
-function saveShot(s){IDB.put({id:s.id,thread:s.thread,parent:s.parent||null,by:s.by,at:s.at,data:s.data})}
-async function boot(){mode='demo';try{await IDB.open()}catch(e){}
-  const recs=await IDB.all();
-  if(recs.length)shots=recs.map(r=>({...r,src:typeof r.data==='string'?r.data:URL.createObjectURL(r.data)}));
-  else{seedDemo();shots.forEach(saveShot);store.set('cele',[...cele])}
-  note.textContent=store.get('bots',true)?'テスト版：ダミーの友達4人が、あなたの写真に写真で返事します':'';render()}
+const toSrc=v=>typeof v==='string'?v:URL.createObjectURL(v);
+const toRec=s=>({id:s.id,thread:s.thread,parent:s.parent||null,by:s.by,name:s.name,at:s.at,img:s.img});
+function freeSrc(s){if(s&&typeof s.src==='string'&&s.src.startsWith('blob:'))URL.revokeObjectURL(s.src)}   /* 使い終わった表示用URLを解放 */
+function migrate(r){/* 古い形（data・by='あなた'・by=ダミー名）を今の形にそろえる */
+  if(r.img!==undefined&&r.name!==undefined)return null;
+  const old=r.by,img=r.img!==undefined?r.img:r.data,isMe=old==='あなた'||old===LocalStore.uid;
+  return{id:r.id,thread:r.thread,parent:r.parent||null,by:isMe?LocalStore.uid:(String(old).startsWith('bot-')?old:'bot-'+old),name:isMe?'あなた':(r.name||String(old).replace(/^bot-/,'')),at:r.at,img}}
+const LocalStore={kind:'local',uid:'local-me',
+  async init(){try{await IDB.open()}catch(e){}},
+  async load(){const recs=await IDB.all();return recs.map(r=>{const m=migrate(r);if(m){IDB.put(m);r=m}return{...r,src:toSrc(r.img)}})},
+  async add({thread,parent,img}){const now=Date.now(),id='d'+now+Math.random().toString(36).slice(2,6);
+    const s={id,thread:thread||id,parent:parent||null,by:this.uid,name:'あなた',at:now,img,src:toSrc(img)};IDB.put(toRec(s));return s},
+  put(s){IDB.put(toRec(s))},
+  async remove(s){IDB.del(s.id)},
+  async report(s){const r=store.get('reports',[]);r.push({shot:s.id,by:s.by,at:Date.now()});store.set('reports',r.slice(-100))},
+  async saveBlocked(set){store.set('blocked',[...set])},
+  async clearAll(){await IDB.clear();try{localStorage.clear()}catch(e){}}};
+const Store=(PROD.enabled&&window.RefletFirebase)?window.RefletFirebase:LocalStore;
+async function boot(){await Store.init();
+  shots=await Store.load();
+  if(!shots.length&&Store.kind==='local'){seedDemo();shots.forEach(s=>Store.put(s));store.set('cele',[...cele])}
+  shots.forEach(s=>{names[s.by]=s.name});mode='ready';
+  note.textContent=Store.kind==='local'&&store.get('bots',true)?'テスト版：ダミーの友達4人が、あなたの写真に写真で返事します':'';render()}
 setInterval(()=>{if(mode!=='loading'&&slEl.hidden&&sheetWrap.hidden&&ed.hidden)render()},6e4);
 boot();
 }
